@@ -22,6 +22,7 @@ generated:
 | [architecture.md](./architecture.md) | `architecture`  | 技術選定、ディレクトリ構成、4 値シミュレータ、A* ルータ、デプロイ構成                  |
 | [features.md](./features.md)         | `specification` | 基本操作、4 値信号色定義、実行モード、搭載コンポーネント一覧、HDL 連携、ショートカット |
 | [versioning.md](./versioning.md)     | `policy`        | 独自バージョニング `vx.y-rz.w`、SemVer/`package.json` 整合、Jujutsu (`jj`) 運用ルール  |
+| [roadmap.md](./roadmap.md)           | `roadmap`       | LogicFlow 本体・VSCode 拡張・Power Simulator の 3 プロダクト構想とリポジトリ移行戦略   |
 
 ---
 

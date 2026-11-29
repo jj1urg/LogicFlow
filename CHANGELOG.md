@@ -6,6 +6,12 @@
 
 ---
 
+## 2026-11-29 — v0.19-r5.1 今後の開発ロードマップ & リポジトリ構成方針ドキュメントを追加
+
+### 実施内容
+
+- OKF ナレッジドキュメントとして [`docs/roadmap.md`](./docs/roadmap.md) を新設し、[`docs/index.md`](./docs/index.md) へ登録しました（LogicFlow 本体 / LogicFlow Visualizer for VSCode / LogicFlow Power Simulator の 3 プロダクト構成、RTL カタログ拡張・Rust コア設計、ハイブリッドモノレポ移行戦略、段階的フェーズを整理）。
+
 ## 2026-11-29 — v0.19-r5.0 スマートフォンでの配線経路ドラッグ編集対応＆実行ロック時の配線ハンドル非表示
 
 ### 実施内容
