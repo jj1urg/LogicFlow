@@ -42,6 +42,7 @@ import {
   PinSide,
   Point,
   ProjectDocument,
+  RouteMode,
   SimulationSnapshot,
   Wire,
 } from '../core/types';
@@ -156,7 +157,9 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     null,
   );
   const [spacePanning, setSpacePanning] = useState(false);
-  const [touchHoldMode, setTouchHoldMode] = useState<'gate-hold' | 'context-hold' | null>(null);
+  const [touchHoldMode, setTouchHoldMode] = useState<
+    'gate-hold' | 'wire-hold' | 'context-hold' | null
+  >(null);
   const [dragGhostWorld, setDragGhostWorld] = useState<Point | null>(null);
   const [replaceTargetGateId, setReplaceTargetGateId] = useState<string | null>(null);
 
@@ -404,6 +407,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     wiringPreview,
     marquee,
     simActive,
+    editLocked,
     runtimeInputs,
     ghostGate: replaceTarget ? null : ghostGate,
     replaceTarget,
@@ -423,6 +427,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     wiringPreview,
     marquee,
     simActive,
+    editLocked,
     runtimeInputs,
     ghostGate: replaceTarget ? null : ghostGate,
     replaceTarget,
@@ -468,6 +473,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
       wiringPreview: p.wiringPreview,
       marquee: p.marquee,
       simActive: p.simActive,
+      editLocked: p.editLocked,
       runtimeInputs: p.runtimeInputs,
       ghostGate: p.ghostGate,
       replaceTarget: p.replaceTarget,
@@ -508,6 +514,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     wiringPreview,
     marquee,
     simActive,
+    editLocked,
     runtimeInputs,
     ghostGate,
     replaceTarget,
@@ -734,7 +741,9 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     }
 
     // 2.5. Check selected wire handles (corner vertex or segment midpoint) -> drag wire geometry
-    const handleHit = hitTestWireHandle(worldPt, circuit, selectedWireIds, 10 / vp.zoom);
+    const handleHit = !editLocked
+      ? hitTestWireHandle(worldPt, circuit, selectedWireIds, 10 / vp.zoom)
+      : null;
     if (handleHit) {
       dragRef.current = {
         kind: handleHit.kind === 'vertex' ? 'wire-vertex' : 'wire-segment',
@@ -791,7 +800,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
       else nextW.add(wireHit.wire.id);
       onSelect(e.shiftKey ? new Set(selectedGateIds) : new Set(), nextW);
 
-      if (!e.shiftKey) {
+      if (!e.shiftKey && !editLocked) {
         dragRef.current = {
           kind: 'wire-segment',
           startScreen: screenPt,
@@ -913,7 +922,9 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
         setHoveredWire(null);
         setHoveredWireHandle(null);
       } else {
-        const hHit = hitTestWireHandle(worldPt, circuit, selectedWireIds, 10 / vp.zoom);
+        const hHit = !editLocked
+          ? hitTestWireHandle(worldPt, circuit, selectedWireIds, 10 / vp.zoom)
+          : null;
         setHoveredWireHandle(hHit);
         if (hHit) {
           setHoveredGateId(null);
@@ -1049,6 +1060,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     onMoveGates,
     onAddWire,
     onExtendFloatingWire,
+    onUpdateWirePoints,
     onInteractGate,
     onButtonPress,
     onOpenSubcircuit,
@@ -1066,6 +1078,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     onMoveGates,
     onAddWire,
     onExtendFloatingWire,
+    onUpdateWirePoints,
     onInteractGate,
     onButtonPress,
     onOpenSubcircuit,
@@ -1172,10 +1185,10 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
       }
     };
 
-    // Unified 1-finger (pan / tap / long-press gate drag & context menu) & 2-finger (pinch + pan) touch controller
+    // Unified 1-finger (pan / tap / wire-handle drag / long-press gate or wire drag & context menu) & 2-finger (pinch + pan) touch controller
     let pinchState: { dist: number; cx: number; cy: number } | null = null;
     let singleTouch: {
-      mode: 'pending' | 'pan' | 'drag-gate' | 'context-hold';
+      mode: 'pending' | 'pan' | 'drag-gate' | 'drag-wire' | 'context-hold';
       startClientX: number;
       startClientY: number;
       lastClientX: number;
@@ -1183,12 +1196,22 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
       startWorld: Point;
       pinHit: PinHit | null;
       floatHit: FloatingWireEndHit | null;
+      handleHit: WireHandleHit | null;
       gateHit: GateInstance | null;
       wireHit: WireHit | null;
       buttonDownId?: string;
       gateStartPos: Map<string, Point>;
       movedGate: boolean;
       lastGateMoveSig: string;
+      wireDragKind?: 'wire-segment' | 'wire-vertex';
+      wireId?: string;
+      wireRouteMode?: RouteMode;
+      wireOrigPoints?: Point[];
+      wireTargetIndex?: number;
+      wireLastPoints?: Point[];
+      wireLastSig?: string;
+      movedWire: boolean;
+      wireFromLongPress: boolean;
       holdTimer: number | null;
     } | null = null;
     let lastTapInfo: { ts: number; gateId: string } | null = null;
@@ -1205,8 +1228,13 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
       if (singleTouch?.buttonDownId) {
         touchCtxRef.current.onButtonPress(singleTouch.buttonDownId, false);
       }
-      if (singleTouch?.mode === 'drag-gate' || singleTouch?.mode === 'context-hold') {
+      if (
+        singleTouch?.mode === 'drag-gate' ||
+        singleTouch?.mode === 'drag-wire' ||
+        singleTouch?.mode === 'context-hold'
+      ) {
         setTouchHoldMode(null);
+        setHoveredWireHandle(null);
       }
       singleTouch = null;
     };
@@ -1252,10 +1280,18 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
                 ctx.wiring?.extendingWire?.wireId,
               )
             : null;
+        const handleHit =
+          !ctx.editLocked && !ctx.wiring && !pinHit && !floatHit
+            ? hitTestWireHandle(worldPt, ctx.circuit, ctx.selectedWireIds, 22 / curZoom)
+            : null;
         const gateHit =
-          !pinHit && !floatHit ? hitTestGate(worldPt, ctx.circuit, ctx.project) : null;
+          !pinHit && !floatHit && !handleHit
+            ? hitTestGate(worldPt, ctx.circuit, ctx.project)
+            : null;
         const wireHit =
-          !pinHit && !floatHit && !gateHit ? hitTestWire(worldPt, ctx.circuit, 14 / curZoom) : null;
+          !pinHit && !floatHit && !handleHit && !gateHit
+            ? hitTestWire(worldPt, ctx.circuit, 14 / curZoom)
+            : null;
 
         let buttonDownId: string | undefined;
         if (gateHit && gateHit.type === 'BUTTON') {
@@ -1263,8 +1299,38 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
           ctx.onButtonPress(gateHit.id, true);
         }
 
+        // Touching a visible anchor handle on an already-selected wire starts dragging immediately (no long-press needed)
+        if (handleHit) {
+          setHoveredWireHandle(handleHit);
+          singleTouch = {
+            mode: 'drag-wire',
+            startClientX: t.clientX,
+            startClientY: t.clientY,
+            lastClientX: t.clientX,
+            lastClientY: t.clientY,
+            startWorld: worldPt,
+            pinHit: null,
+            floatHit: null,
+            handleHit,
+            gateHit: null,
+            wireHit: null,
+            gateStartPos: new Map(),
+            movedGate: false,
+            lastGateMoveSig: '',
+            wireDragKind: handleHit.kind === 'vertex' ? 'wire-vertex' : 'wire-segment',
+            wireId: handleHit.wire.id,
+            wireRouteMode: handleHit.wire.routeMode,
+            wireOrigPoints: handleHit.wire.points.map((p) => ({ x: p.x, y: p.y })),
+            wireTargetIndex: handleHit.index,
+            movedWire: false,
+            wireFromLongPress: false,
+            holdTimer: null,
+          };
+          return;
+        }
+
         const st = {
-          mode: 'pending' as 'pending' | 'pan' | 'drag-gate' | 'context-hold',
+          mode: 'pending' as 'pending' | 'pan' | 'drag-gate' | 'drag-wire' | 'context-hold',
           startClientX: t.clientX,
           startClientY: t.clientY,
           lastClientX: t.clientX,
@@ -1272,19 +1338,30 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
           startWorld: worldPt,
           pinHit,
           floatHit,
+          handleHit: null as WireHandleHit | null,
           gateHit,
           wireHit,
           buttonDownId,
           gateStartPos: new Map<string, Point>(),
           movedGate: false,
           lastGateMoveSig: '',
+          wireDragKind: undefined as 'wire-segment' | 'wire-vertex' | undefined,
+          wireId: undefined as string | undefined,
+          wireRouteMode: undefined as RouteMode | undefined,
+          wireOrigPoints: undefined as Point[] | undefined,
+          wireTargetIndex: undefined as number | undefined,
+          wireLastPoints: undefined as Point[] | undefined,
+          wireLastSig: undefined as string | undefined,
+          movedWire: false,
+          wireFromLongPress: false,
           holdTimer: null as number | null,
         };
         singleTouch = st;
 
         // Long-press (300ms):
         // - On a gate (edit mode): drag to move, OR release without moving to open context menu!
-        // - On a gate (run mode), wire, or empty canvas: release without moving to open context menu!
+        // - On a wire (edit mode): drag segment to adjust path, OR release without moving to open context menu!
+        // - On a gate/wire (run mode) or empty canvas: release without moving to open context menu!
         if (!ctx.wiring && !pinHit && !floatHit) {
           st.holdTimer = window.setTimeout(() => {
             if (singleTouch !== st || st.mode !== 'pending') return;
@@ -1305,6 +1382,18 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
                 if (nextSel.has(g.id)) st.gateStartPos.set(g.id, { x: g.x, y: g.y });
               }
               setTouchHoldMode('gate-hold');
+            } else if (wireHit && !cur.editLocked) {
+              st.mode = 'drag-wire';
+              st.wireFromLongPress = true;
+              st.wireDragKind = 'wire-segment';
+              st.wireId = wireHit.wire.id;
+              st.wireRouteMode = wireHit.wire.routeMode;
+              st.wireOrigPoints = wireHit.wire.points.map((p) => ({ x: p.x, y: p.y }));
+              st.wireTargetIndex = wireHit.segIndex;
+              if (!cur.selectedWireIds.has(wireHit.wire.id)) {
+                cur.onSelect(new Set(), new Set([wireHit.wire.id]));
+              }
+              setTouchHoldMode('wire-hold');
             } else {
               st.mode = 'context-hold';
               if (gateHit && !cur.selectedGateIds.has(gateHit.id)) {
@@ -1409,6 +1498,43 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
             cur.onMoveGates(positions, !singleTouch.movedGate);
             singleTouch.movedGate = true;
           }
+        } else if (singleTouch.mode === 'drag-wire') {
+          const cur = touchCtxRef.current;
+          const worldPt = clientToWorld(t.clientX, t.clientY);
+          updateCoordsDisplay(worldPt);
+          if (
+            Math.hypot(dxTotal, dyTotal) > 3 &&
+            singleTouch.wireId &&
+            singleTouch.wireOrigPoints &&
+            singleTouch.wireTargetIndex !== undefined
+          ) {
+            const gs = cur.project.settings.gridSize || GRID_SIZE;
+            const mode = singleTouch.wireRouteMode ?? cur.project.settings.routeMode;
+            const nextPts =
+              singleTouch.wireDragKind === 'wire-vertex'
+                ? dragWireWaypoint(
+                    singleTouch.wireOrigPoints,
+                    singleTouch.wireTargetIndex,
+                    worldPt,
+                    mode,
+                    gs,
+                  )
+                : dragWireSegment(
+                    singleTouch.wireOrigPoints,
+                    singleTouch.wireTargetIndex,
+                    worldPt,
+                    mode,
+                    gs,
+                  );
+            const sig = nextPts.map((p) => `${p.x},${p.y}`).join(';');
+            if (sig !== singleTouch.wireLastSig) {
+              const firstMove = !singleTouch.movedWire;
+              singleTouch.wireLastSig = sig;
+              singleTouch.wireLastPoints = nextPts;
+              singleTouch.movedWire = true;
+              cur.onUpdateWirePoints(singleTouch.wireId, nextPts, firstMove);
+            }
+          }
         }
 
         singleTouch.lastClientX = t.clientX;
@@ -1430,11 +1556,14 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
           startWorld: clientToWorld(rem.clientX, rem.clientY),
           pinHit: null,
           floatHit: null,
+          handleHit: null,
           gateHit: null,
           wireHit: null,
           gateStartPos: new Map(),
           movedGate: false,
           lastGateMoveSig: '',
+          movedWire: false,
+          wireFromLongPress: false,
           holdTimer: null,
         };
         return;
@@ -1462,6 +1591,23 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
             screenY: st.startClientY,
             worldPos: st.startWorld,
             gate: st.gateHit,
+          });
+        }
+        return;
+      }
+
+      if (st.mode === 'drag-wire') {
+        setTouchHoldMode(null);
+        setHoveredWireHandle(null);
+        if (st.movedWire && st.wireId && st.wireLastPoints) {
+          cur.onUpdateWirePoints(st.wireId, simplifyPolyline(st.wireLastPoints), false);
+        } else if (!st.movedWire && st.wireFromLongPress && st.wireHit) {
+          // Released after >= 300ms long-press WITHOUT moving the wire -> open wire context menu!
+          cur.onOpenContextMenu({
+            screenX: st.startClientX,
+            screenY: st.startClientY,
+            worldPos: st.startWorld,
+            wire: st.wireHit.wire,
           });
         }
         return;
@@ -1727,13 +1873,13 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     ? 'cursor-grab'
     : wiring || hoveredPin || hoveredFloatingEnd
       ? 'cursor-crosshair'
-      : hoveredWireHandle?.kind === 'vertex'
+      : !editLocked && hoveredWireHandle?.kind === 'vertex'
         ? 'cursor-move'
-        : (hoveredWireHandle?.orientation ?? hoveredWire?.orientation) === 'h'
+        : !editLocked && (hoveredWireHandle?.orientation ?? hoveredWire?.orientation) === 'h'
           ? 'cursor-ns'
-          : (hoveredWireHandle?.orientation ?? hoveredWire?.orientation) === 'v'
+          : !editLocked && (hoveredWireHandle?.orientation ?? hoveredWire?.orientation) === 'v'
             ? 'cursor-ew'
-            : hoveredWireHandle || hoveredWire
+            : !editLocked && (hoveredWireHandle || hoveredWire)
               ? 'cursor-move'
               : hoveredGateId
                 ? 'cursor-pointer'
@@ -1762,7 +1908,9 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
         <div className="wiring-banner">
           {touchHoldMode === 'gate-hold'
             ? '長押し中 — ドラッグで移動 / そのまま離すとメニュー'
-            : '指を離すとメニューを表示します'}
+            : touchHoldMode === 'wire-hold'
+              ? '長押し中 — ドラッグで配線調整 / そのまま離すとメニュー'
+              : '指を離すとメニューを表示します'}
         </div>
       )}
 

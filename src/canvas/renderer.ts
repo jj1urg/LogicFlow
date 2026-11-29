@@ -57,6 +57,7 @@ export interface RenderContextState {
   wiringPreview: Point[] | null;
   marquee: { x1: number; y1: number; x2: number; y2: number } | null;
   simActive: boolean;
+  editLocked?: boolean;
   runtimeInputs?: Record<string, RuntimeInputOverride>;
   ghostGate?: GateInstance | null;
   replaceTarget?: { gateId: string; newLabel: string } | null;
@@ -612,10 +613,10 @@ function drawWire(
     ctx.setLineDash([]);
   }
 
-  // Interactive adjustment handles on selected wires (and subtle mid-grab hint on hovered wire segment)
-  if (!isNested && isSelected) {
+  // Interactive adjustment handles on selected wires (hidden during locked Run mode)
+  if (!isNested && !state.editLocked && isSelected) {
     drawWireHandles(ctx, wire, state.hoveredWireHandle);
-  } else if (!isNested && isHovered && state.hoveredWire) {
+  } else if (!isNested && !state.editLocked && isHovered && state.hoveredWire) {
     const s = state.hoveredWire.segIndex;
     if (s >= 0 && s < wire.points.length - 1) {
       const a = wire.points[s];
