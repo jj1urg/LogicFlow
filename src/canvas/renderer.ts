@@ -98,21 +98,23 @@ function getCachedJunctions(wires: Wire[]): ReturnType<typeof findWireJunctions>
   return cached;
 }
 
-// Reusable 1-tile dot CanvasPattern cache so drawGrid is a SINGLE GPU fillRect instead of 50,000+ calls!
-let cachedDotTileStep = -1;
+// Reusable 2x-oversampled 1-tile dot CanvasPattern cache so drawGrid is a SINGLE GPU fillRect
+// with exact floating-point period (scaled by step / tilePx) matching major crosshair lines at every zoom!
+let cachedDotTileKey = '';
 let cachedDotTileCanvas: HTMLCanvasElement | null = null;
-function getDotTileCanvas(stepPx: number, dotSize: number): HTMLCanvasElement | null {
+function getDotTileCanvas(tilePx: number, dotSize: number): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
-  const rounded = Math.max(8, Math.round(stepPx));
-  if (cachedDotTileCanvas && cachedDotTileStep === rounded) return cachedDotTileCanvas;
+  const key = `${tilePx}:${dotSize}`;
+  if (cachedDotTileCanvas && cachedDotTileKey === key) return cachedDotTileCanvas;
   const tile = document.createElement('canvas');
-  tile.width = rounded;
-  tile.height = rounded;
+  tile.width = tilePx;
+  tile.height = tilePx;
   const tctx = tile.getContext('2d');
   if (!tctx) return null;
-  tctx.fillStyle = 'rgba(148, 163, 184, 0.22)';
-  tctx.fillRect(0, 0, dotSize, dotSize);
-  cachedDotTileStep = rounded;
+  const d = dotSize * 2;
+  tctx.fillStyle = 'rgba(148, 163, 184, 0.24)';
+  tctx.fillRect(tilePx / 2 - d / 2, tilePx / 2 - d / 2, d, d);
+  cachedDotTileKey = key;
   cachedDotTileCanvas = tile;
   return tile;
 }
@@ -343,15 +345,18 @@ function drawGrid(
   }
   ctx.stroke();
 
-  // Subtle grid dots rendered in ONE single GPU pattern fillRect (avoids 50,000+ fillRect calls!)
+  // Subtle grid dots rendered in ONE single GPU pattern fillRect scaled to exact floating-point `step`
   if (step >= 10) {
     const r = vp.zoom > 1.2 ? 1.5 : 1;
-    const tile = getDotTileCanvas(step, r);
+    const tilePx = Math.max(16, Math.round(step * 2));
+    const tile = getDotTileCanvas(tilePx, r);
     const pat = tile ? ctx.createPattern(tile, 'repeat') : null;
     if (pat) {
-      ctx.translate(startX - r / 2, startY - r / 2);
+      const scale = step / tilePx;
+      ctx.translate(startX - step / 2, startY - step / 2);
+      ctx.scale(scale, scale);
       ctx.fillStyle = pat;
-      ctx.fillRect(-step, -step, width + step * 2, height + step * 2);
+      ctx.fillRect(-tilePx, -tilePx, width / scale + tilePx * 2, height / scale + tilePx * 2);
     }
   }
   ctx.restore();
