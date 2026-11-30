@@ -8,6 +8,71 @@ export interface Viewport {
   zoom: number;
 }
 
+export interface PanSample {
+  x: number;
+  y: number;
+  t: number;
+}
+
+/**
+ * Estimate throw velocity (px/ms) from recent touch pan samples over a short trailing window.
+ * Returns zero if the finger paused (> 80ms) before lift or moved slower than the threshold.
+ */
+export function computeTouchPanVelocity(
+  samples: PanSample[],
+  now: number,
+  maxSpeedPxPerMs = 3.2,
+  minSpeedPxPerMs = 0.08,
+): Point {
+  if (samples.length < 2) return { x: 0, y: 0 };
+  const last = samples[samples.length - 1];
+  if (now - last.t > 80) return { x: 0, y: 0 };
+  let first = samples[0];
+  for (let i = samples.length - 2; i >= 0; i--) {
+    first = samples[i];
+    if (last.t - first.t >= 30) break;
+  }
+  const dt = last.t - first.t;
+  if (dt < 4) return { x: 0, y: 0 };
+  let vx = (last.x - first.x) / dt;
+  let vy = (last.y - first.y) / dt;
+  const speed = Math.hypot(vx, vy);
+  if (speed < minSpeedPxPerMs) return { x: 0, y: 0 };
+  if (speed > maxSpeedPxPerMs) {
+    const scale = maxSpeedPxPerMs / speed;
+    vx *= scale;
+    vy *= scale;
+  }
+  return { x: vx, y: vy };
+}
+
+/**
+ * Advance frame-rate-independent exponential pan deceleration by `dtMs` milliseconds.
+ * Uses the exact analytical integral so 60Hz and 120Hz displays glide identically.
+ */
+export function stepInertiaVelocity(
+  vx: number,
+  vy: number,
+  dtMs: number,
+  tauMs = 280,
+  stopSpeedPxPerMs = 0.015,
+): { dx: number; dy: number; vx: number; vy: number; active: boolean } {
+  const dt = Math.max(0, Math.min(64, dtMs));
+  const decay = Math.exp(-dt / tauMs);
+  const dx = vx * tauMs * (1 - decay);
+  const dy = vy * tauMs * (1 - decay);
+  const nextVx = vx * decay;
+  const nextVy = vy * decay;
+  const active = Math.hypot(nextVx, nextVy) >= stopSpeedPxPerMs;
+  return {
+    dx,
+    dy,
+    vx: active ? nextVx : 0,
+    vy: active ? nextVy : 0,
+    active,
+  };
+}
+
 export function screenToWorld(screen: Point, vp: Viewport): Point {
   return {
     x: (screen.x - vp.x) / vp.zoom,

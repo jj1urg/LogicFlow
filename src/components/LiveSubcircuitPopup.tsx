@@ -1,6 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, ExternalLink, Maximize2, Minus, Move, Plus, Radio, X } from 'lucide-react';
-import { hitTestGate, hitTestPin, PinHit, screenToWorld, Viewport } from '../canvas/hitTest';
+import {
+  computeTouchPanVelocity,
+  hitTestGate,
+  hitTestPin,
+  PanSample,
+  PinHit,
+  screenToWorld,
+  stepInertiaVelocity,
+  Viewport,
+} from '../canvas/hitTest';
 import { renderCanvas } from '../canvas/renderer';
 import { getGateBounds } from '../core/catalog';
 import { resolveLiveSubcircuitPath } from '../core/debug';
@@ -275,6 +284,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      stopInertia();
 
       const scale = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 400 : 1;
       const dx = e.deltaX * scale;
@@ -321,10 +331,52 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
       }
     };
 
+    // Smooth exponential-decay inertia animation for 1-finger touch pan (matching top-level canvas)
+    let inertiaRaf: number | null = null;
+    const stopInertia = () => {
+      if (inertiaRaf !== null) {
+        window.cancelAnimationFrame(inertiaRaf);
+        inertiaRaf = null;
+      }
+    };
+
+    const startInertia = (initVx: number, initVy: number) => {
+      stopInertia();
+      let vx = initVx;
+      let vy = initVy;
+      let lastTs = performance.now();
+      const tick = (now: number) => {
+        const dt = now - lastTs;
+        lastTs = now;
+        const step = stepInertiaVelocity(vx, vy, dt);
+        vx = step.vx;
+        vy = step.vy;
+        if (Math.abs(step.dx) > 0.01 || Math.abs(step.dy) > 0.01) {
+          const vp = viewportRef.current;
+          viewportRef.current = { ...vp, x: vp.x + step.dx, y: vp.y + step.dy };
+          setRenderTick((t) => t + 1);
+        }
+        if (step.active) {
+          inertiaRaf = window.requestAnimationFrame(tick);
+        } else {
+          inertiaRaf = null;
+        }
+      };
+      inertiaRaf = window.requestAnimationFrame(tick);
+    };
+
+    const recordPanSample = (samples: PanSample[], x: number, y: number, now: number) => {
+      samples.push({ x, y, t: now });
+      while (samples.length > 8 || (samples.length > 2 && now - samples[0].t > 100)) {
+        samples.shift();
+      }
+    };
+
     // Safari / WebKit trackpad pinch gestures
     let lastGestureScale = 1;
     const onGestureStart = (e: Event) => {
       e.preventDefault();
+      stopInertia();
       lastGestureScale = 1;
     };
     const onGestureChange = (e: Event) => {
@@ -342,7 +394,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
       }
     };
 
-    // Unified 1-finger (pan / double-tap subcircuit dive) & 2-finger (pinch + pan) touch controller
+    // Unified 1-finger (pan + inertia / double-tap subcircuit dive) & 2-finger (pinch + pan) touch controller
     let pinchState: { dist: number; cx: number; cy: number } | null = null;
     let singleTouch: {
       startX: number;
@@ -350,12 +402,14 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
       lastX: number;
       lastY: number;
       moved: boolean;
+      panSamples: PanSample[];
     } | null = null;
     let lastTapInfo: { ts: number; gateId: string } | null = null;
 
     const onTouchStart = (e: TouchEvent) => {
       // Block iOS Safari full-canvas blue tap flash, callout, and page bounce
       e.preventDefault();
+      stopInertia();
       if (e.touches.length === 2) {
         singleTouch = null;
         const [t1, t2] = [e.touches[0], e.touches[1]];
@@ -375,6 +429,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
           lastX: t.clientX,
           lastY: t.clientY,
           moved: false,
+          panSamples: [{ x: t.clientX, y: t.clientY, t: performance.now() }],
         };
       }
     };
@@ -416,6 +471,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
         if (singleTouch.moved) {
           const stepDx = t.clientX - singleTouch.lastX;
           const stepDy = t.clientY - singleTouch.lastY;
+          recordPanSample(singleTouch.panSamples, t.clientX, t.clientY, performance.now());
           if (stepDx !== 0 || stepDy !== 0) {
             const vp = viewportRef.current;
             viewportRef.current = { ...vp, x: vp.x + stepDx, y: vp.y + stepDy };
@@ -438,6 +494,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
           lastX: rem.clientX,
           lastY: rem.clientY,
           moved: true,
+          panSamples: [{ x: rem.clientX, y: rem.clientY, t: performance.now() }],
         };
         return;
       }
@@ -446,7 +503,14 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
 
       const st = singleTouch;
       singleTouch = null;
-      if (!st || st.moved) return;
+      if (!st) return;
+      if (st.moved) {
+        const vel = computeTouchPanVelocity(st.panSamples, performance.now());
+        if (vel.x !== 0 || vel.y !== 0) {
+          startInertia(vel.x, vel.y);
+        }
+        return;
+      }
 
       // Double-tap on a child SUBCIRCUIT dives into it (matching top canvas!)
       const curResolved = resolvedRef.current;
@@ -476,6 +540,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
     const onTouchCancel = () => {
       pinchState = null;
       singleTouch = null;
+      stopInertia();
     };
 
     canvas.addEventListener('wheel', onWheel, { passive: false });
@@ -486,6 +551,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
     canvas.addEventListener('touchend', onTouchEnd);
     canvas.addEventListener('touchcancel', onTouchCancel);
     return () => {
+      stopInertia();
       canvas.removeEventListener('wheel', onWheel);
       canvas.removeEventListener('gesturestart', onGestureStart);
       canvas.removeEventListener('gesturechange', onGestureChange);

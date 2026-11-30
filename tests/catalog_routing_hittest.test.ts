@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeTouchPanVelocity,
   gatesInRect,
   getFloatingWireEndpoints,
   hitTestFloatingWireEnd,
@@ -8,6 +9,7 @@ import {
   hitTestWire,
   hitTestWireHandle,
   screenToWorld,
+  stepInertiaVelocity,
   Viewport,
   wiresInRect,
   worldToScreen,
@@ -1089,5 +1091,63 @@ describe('Canvas Hit-Testing & Viewport Coordinate Transforms', () => {
     expect(circ.gates[0].type).toBe('SEVEN_SEG');
     expect(circ.gates[0].props.segDigits).toBe(2);
     expect(circ.gates[0].props.bitWidth).toBe(8);
+  });
+
+  it('computes touch pan throw velocity and frame-rate-independent exponential inertia deceleration', () => {
+    // 1. Fresh flick -> accurate px/ms velocity
+    const v = computeTouchPanVelocity(
+      [
+        { x: 0, y: 0, t: 100 },
+        { x: 40, y: 20, t: 140 },
+      ],
+      150,
+    );
+    expect(v.x).toBeCloseTo(1.0, 4);
+    expect(v.y).toBeCloseTo(0.5, 4);
+
+    // 2. Paused finger (> 80ms before lift) -> zero inertia (no unintended drift)
+    expect(
+      computeTouchPanVelocity(
+        [
+          { x: 0, y: 0, t: 100 },
+          { x: 40, y: 0, t: 140 },
+        ],
+        250,
+      ),
+    ).toEqual({ x: 0, y: 0 });
+
+    // 3. Excessive flick speed clamped to maxSpeed
+    const clamped = computeTouchPanVelocity(
+      [
+        { x: 0, y: 0, t: 100 },
+        { x: 500, y: 0, t: 140 },
+      ],
+      145,
+      3.2,
+    );
+    expect(clamped.x).toBeCloseTo(3.2, 4);
+
+    // 4. Exact analytical integral produces identical total glide distance at 60Hz vs 120Hz
+    const simulateGlide = (dtMs: number) => {
+      let vx = 1.2;
+      let vy = -0.6;
+      let totalX = 0;
+      let totalY = 0;
+      for (let i = 0; i < 400; i++) {
+        const s = stepInertiaVelocity(vx, vy, dtMs);
+        totalX += s.dx;
+        totalY += s.dy;
+        vx = s.vx;
+        vy = s.vy;
+        if (!s.active) break;
+      }
+      return { totalX, totalY, stopped: vx === 0 && vy === 0 };
+    };
+    const r60 = simulateGlide(16.6667);
+    const r120 = simulateGlide(8.3333);
+    expect(r60.stopped).toBe(true);
+    expect(r120.stopped).toBe(true);
+    expect(Math.abs(r60.totalX - r120.totalX)).toBeLessThan(2);
+    expect(Math.abs(r60.totalY - r120.totalY)).toBeLessThan(2);
   });
 });

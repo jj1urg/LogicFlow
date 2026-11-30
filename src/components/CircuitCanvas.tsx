@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Maximize2, Mouse, Sparkles, Touchpad, ZoomIn, ZoomOut } from 'lucide-react';
 import {
+  computeTouchPanVelocity,
   FloatingWireEndHit,
   gatesInRect,
   hitTestFloatingWireEnd,
@@ -8,9 +9,11 @@ import {
   hitTestPin,
   hitTestWire,
   hitTestWireHandle,
+  PanSample,
   PinHit,
   projectPointToSegment,
   screenToWorld,
+  stepInertiaVelocity,
   Viewport,
   WireHandleHit,
   WireHit,
@@ -236,6 +239,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
   vpStateRef.current = vp;
   const vpRafRef = useRef<number | null>(null);
   const pendingVpRef = useRef<Viewport | null>(null);
+  const stopInertiaRef = useRef<() => void>(() => {});
 
   const scheduleVpUpdate = useCallback((updater: (prev: Viewport) => Viewport) => {
     const base = pendingVpRef.current ?? vpStateRef.current;
@@ -528,6 +532,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
   // --- Mouse Event Handlers ---
 
   const handleMouseDown = (e: React.MouseEvent) => {
+    stopInertiaRef.current();
     const screenPt = getLocalScreenPt(e.clientX, e.clientY);
     const worldPt = screenToWorld(screenPt, vp);
 
@@ -1114,6 +1119,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     const onWheel = (e: WheelEvent) => {
       // Stop browser pinch-zoom and overscroll navigation inside the canvas
       e.preventDefault();
+      stopInertia();
 
       const scale = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 400 : 1;
       const dx = e.deltaX * scale;
@@ -1168,6 +1174,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     let lastGestureScale = 1;
     const onGestureStart = (e: Event) => {
       e.preventDefault();
+      stopInertia();
       lastGestureScale = 1;
     };
     const onGestureChange = (e: Event) => {
@@ -1182,6 +1189,56 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
           ge.clientY ?? rect.top + rect.height / 2,
           factor,
         );
+      }
+    };
+
+    // Smooth exponential-decay inertia animation for 1-finger touch pan
+    let inertiaRaf: number | null = null;
+    const stopInertia = () => {
+      if (inertiaRaf !== null) {
+        window.cancelAnimationFrame(inertiaRaf);
+        inertiaRaf = null;
+      }
+    };
+    stopInertiaRef.current = stopInertia;
+
+    const startInertia = (initVx: number, initVy: number) => {
+      stopInertia();
+      let vx = initVx;
+      let vy = initVy;
+      let lastTs = performance.now();
+      const tick = (now: number) => {
+        const dt = now - lastTs;
+        lastTs = now;
+        const step = stepInertiaVelocity(vx, vy, dt);
+        vx = step.vx;
+        vy = step.vy;
+        if (Math.abs(step.dx) > 0.01 || Math.abs(step.dy) > 0.01) {
+          scheduleVpUpdate((prev) => ({
+            ...prev,
+            x: prev.x + step.dx,
+            y: prev.y + step.dy,
+          }));
+          updateCoordsDisplay(
+            screenToWorld(
+              { x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 },
+              vpStateRef.current,
+            ),
+          );
+        }
+        if (step.active) {
+          inertiaRaf = window.requestAnimationFrame(tick);
+        } else {
+          inertiaRaf = null;
+        }
+      };
+      inertiaRaf = window.requestAnimationFrame(tick);
+    };
+
+    const recordPanSample = (samples: PanSample[], x: number, y: number, now: number) => {
+      samples.push({ x, y, t: now });
+      while (samples.length > 8 || (samples.length > 2 && now - samples[0].t > 100)) {
+        samples.shift();
       }
     };
 
@@ -1212,6 +1269,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
       wireLastSig?: string;
       movedWire: boolean;
       wireFromLongPress: boolean;
+      panSamples: PanSample[];
       holdTimer: number | null;
     } | null = null;
     let lastTapInfo: { ts: number; gateId: string } | null = null;
@@ -1247,6 +1305,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     const onTouchStart = (e: TouchEvent) => {
       // Prevent iOS Safari full-canvas blue tap flash, text/image callout, and page pull-to-refresh
       e.preventDefault();
+      stopInertia();
 
       if (e.touches.length === 2) {
         cancelSingleTouch();
@@ -1324,6 +1383,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
             wireTargetIndex: handleHit.index,
             movedWire: false,
             wireFromLongPress: false,
+            panSamples: [],
             holdTimer: null,
           };
           return;
@@ -1354,6 +1414,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
           wireLastSig: undefined as string | undefined,
           movedWire: false,
           wireFromLongPress: false,
+          panSamples: [{ x: t.clientX, y: t.clientY, t: performance.now() }],
           holdTimer: null as number | null,
         };
         singleTouch = st;
@@ -1464,6 +1525,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
         if (singleTouch.mode === 'pan') {
           const stepDx = t.clientX - singleTouch.lastClientX;
           const stepDy = t.clientY - singleTouch.lastClientY;
+          recordPanSample(singleTouch.panSamples, t.clientX, t.clientY, performance.now());
           if (stepDx !== 0 || stepDy !== 0) {
             scheduleVpUpdate((prev) => ({
               ...prev,
@@ -1564,6 +1626,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
           lastGateMoveSig: '',
           movedWire: false,
           wireFromLongPress: false,
+          panSamples: [{ x: rem.clientX, y: rem.clientY, t: performance.now() }],
           holdTimer: null,
         };
         return;
@@ -1580,6 +1643,14 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
       const cur = touchCtxRef.current;
       if (st.buttonDownId) {
         cur.onButtonPress(st.buttonDownId, false);
+      }
+
+      if (st.mode === 'pan') {
+        const vel = computeTouchPanVelocity(st.panSamples, performance.now());
+        if (vel.x !== 0 || vel.y !== 0) {
+          startInertia(vel.x, vel.y);
+        }
+        return;
       }
 
       if (st.mode === 'drag-gate') {
@@ -1789,6 +1860,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
 
     const onTouchCancel = () => {
       pinchState = null;
+      stopInertia();
       cancelSingleTouch();
     };
 
@@ -1801,6 +1873,8 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     canvas.addEventListener('touchcancel', onTouchCancel);
 
     return () => {
+      stopInertia();
+      stopInertiaRef.current = () => {};
       cancelSingleTouch();
       canvas.removeEventListener('wheel', onWheel);
       canvas.removeEventListener('gesturestart', onGestureStart);
