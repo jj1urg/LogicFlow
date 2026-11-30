@@ -444,7 +444,7 @@ export const SymbolEditorModal: React.FC<{
   const [groups, setGroups] = useState<Record<PinSide, ModuleSymbolPin[]>>(() =>
     groupPinsBySide(initialPins),
   );
-  const [isDirty, setIsDirty] = useState(false);
+  const [mode, setMode] = useState<'auto' | 'custom'>(circuit.symbolConfig ? 'custom' : 'auto');
   const [focusedInputId, setFocusedInputId] = useState<string | null>(null);
   const [dragPinId, setDragPinId] = useState<string | null>(null);
   const [dropSide, setDropSide] = useState<PinSide | null>(null);
@@ -454,15 +454,15 @@ export const SymbolEditorModal: React.FC<{
   } | null>(null);
 
   const flatPins = useMemo(() => flattenSideGroups(groups), [groups]);
-  const hasCustomConfig = Boolean(circuit.symbolConfig);
-  const canResetToAuto = hasCustomConfig || isDirty;
+  const hasSavedCustomConfig = Boolean(circuit.symbolConfig);
+  const canResetToAuto = mode === 'custom';
 
   const updatePinName = (side: PinSide, portGateId: string, name: string) => {
     setGroups((prev) => ({
       ...prev,
       [side]: prev[side].map((p) => (p.portGateId === portGateId ? { ...p, name } : p)),
     }));
-    setIsDirty(true);
+    setMode('custom');
   };
 
   const movePinToSide = (
@@ -471,53 +471,58 @@ export const SymbolEditorModal: React.FC<{
     targetPinId?: string,
     position: 'before' | 'after' = 'after',
   ) => {
-    setGroups((prev) => {
-      let moving: ModuleSymbolPin | null = null;
-      const next: Record<PinSide, ModuleSymbolPin[]> = {
-        left: [],
-        right: [],
-        top: [],
-        bottom: [],
-      };
-      for (const { side } of SYMBOL_SIDES) {
-        for (const p of prev[side]) {
-          if (p.portGateId === portGateId) {
-            moving = { ...p, side: targetSide };
-          } else {
-            next[side].push(p);
-          }
+    let moving: ModuleSymbolPin | null = null;
+    const next: Record<PinSide, ModuleSymbolPin[]> = {
+      left: [],
+      right: [],
+      top: [],
+      bottom: [],
+    };
+    for (const { side } of SYMBOL_SIDES) {
+      for (const p of groups[side]) {
+        if (p.portGateId === portGateId) {
+          moving = { ...p, side: targetSide };
+        } else {
+          next[side].push(p);
         }
       }
-      if (!moving) return prev;
+    }
+    if (!moving) return;
 
-      const list = next[targetSide];
-      if (targetPinId) {
-        const idx = list.findIndex((p) => p.portGateId === targetPinId);
-        if (idx >= 0) {
-          const insertIdx = position === 'before' ? idx : idx + 1;
-          list.splice(insertIdx, 0, moving);
-        } else {
-          list.push(moving);
-        }
+    const list = next[targetSide];
+    if (targetPinId) {
+      const idx = list.findIndex((p) => p.portGateId === targetPinId);
+      if (idx >= 0) {
+        const insertIdx = position === 'before' ? idx : idx + 1;
+        list.splice(insertIdx, 0, moving);
       } else {
         list.push(moving);
       }
-      return next;
-    });
-    setIsDirty(true);
+    } else {
+      list.push(moving);
+    }
+
+    const prevOrder = SYMBOL_SIDES.flatMap(({ side }) =>
+      groups[side].map((p) => `${side}:${p.portGateId}`),
+    ).join(',');
+    const nextOrder = SYMBOL_SIDES.flatMap(({ side }) =>
+      next[side].map((p) => `${side}:${p.portGateId}`),
+    ).join(',');
+    if (prevOrder === nextOrder) return;
+
+    setGroups(next);
+    setMode('custom');
   };
 
   const stepPinOrder = (side: PinSide, portGateId: string, delta: -1 | 1) => {
-    setGroups((prev) => {
-      const list = [...prev[side]];
-      const idx = list.findIndex((p) => p.portGateId === portGateId);
-      const nextIdx = idx + delta;
-      if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return prev;
-      const [item] = list.splice(idx, 1);
-      list.splice(nextIdx, 0, item);
-      return { ...prev, [side]: list };
-    });
-    setIsDirty(true);
+    const list = [...groups[side]];
+    const idx = list.findIndex((p) => p.portGateId === portGateId);
+    const nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return;
+    const [item] = list.splice(idx, 1);
+    list.splice(nextIdx, 0, item);
+    setGroups({ ...groups, [side]: list });
+    setMode('custom');
   };
 
   const handleResetToAuto = () => {
@@ -526,10 +531,19 @@ export const SymbolEditorModal: React.FC<{
     setGroups(groupPinsBySide(autoPins));
     setWidth(autoSize.width);
     setHeight(autoSize.height);
-    setIsDirty(false);
-    if (hasCustomConfig) {
-      onResetToAuto();
+    setMode('auto');
+  };
+
+  const handleSave = () => {
+    if (mode === 'auto') {
+      if (hasSavedCustomConfig) {
+        onResetToAuto();
+      }
+      onClose();
+      return;
     }
+    onSave({ width, height, pins: flatPins });
+    onClose();
   };
 
   const clearDragState = () => {
@@ -546,8 +560,8 @@ export const SymbolEditorModal: React.FC<{
             <span className="modal-title">
               モジュールシンボル定義 — <OverbarText text={circuit.name} />
             </span>
-            <span className={`symbol-mode-pill ${hasCustomConfig || isDirty ? 'custom' : 'auto'}`}>
-              {hasCustomConfig || isDirty ? 'カスタム定義' : '自動定義（XY座標・向きに連動）'}
+            <span className={`symbol-mode-pill ${mode}`}>
+              {mode === 'custom' ? 'カスタム定義' : '自動定義（XY座標・向きに連動）'}
             </span>
           </div>
           <button className="icon-btn" onClick={onClose}>
@@ -571,8 +585,11 @@ export const SymbolEditorModal: React.FC<{
                     max={480}
                     value={width}
                     onChange={(e) => {
-                      setWidth(Math.max(100, Number(e.target.value) || 160));
-                      setIsDirty(true);
+                      const nextW = Math.max(100, Number(e.target.value) || 160);
+                      if (nextW !== width) {
+                        setWidth(nextW);
+                        setMode('custom');
+                      }
                     }}
                   />
                 </div>
@@ -585,8 +602,11 @@ export const SymbolEditorModal: React.FC<{
                     max={400}
                     value={height}
                     onChange={(e) => {
-                      setHeight(Math.max(80, Number(e.target.value) || 120));
-                      setIsDirty(true);
+                      const nextH = Math.max(80, Number(e.target.value) || 120);
+                      if (nextH !== height) {
+                        setHeight(nextH);
+                        setMode('custom');
+                      }
                     }}
                   />
                 </div>
@@ -846,14 +866,8 @@ export const SymbolEditorModal: React.FC<{
             <button className="pill-btn" onClick={onClose}>
               キャンセル
             </button>
-            <button
-              className="pill-btn active-green"
-              onClick={() => {
-                onSave({ width, height, pins: flatPins });
-                onClose();
-              }}
-            >
-              シンボル設定を保存
+            <button className="pill-btn active-green" onClick={handleSave}>
+              {mode === 'auto' && hasSavedCustomConfig ? '自動定義で保存' : 'シンボル設定を保存'}
             </button>
           </div>
         </div>
