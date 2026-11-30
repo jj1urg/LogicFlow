@@ -117,50 +117,65 @@ export const App: React.FC = () => {
   const [hdlSourceCircuitId, setHdlSourceCircuitId] = useState<string | null>(null);
   const [hdlDockPos, setHdlDockPos] = useState<HdlDockPosition>('bottom');
   const [hdlAutoEditTrigger, setHdlAutoEditTrigger] = useState(0);
-  const [isMobile, setIsMobile] = useState(() =>
-    typeof window !== 'undefined' ? window.matchMedia('(max-width: 900px)').matches : false,
+  // 3-axis responsive detection:
+  // - TOUCH_UI_QUERY: phones (portrait/landscape), iPads/tablets (portrait/landscape via pointer: coarse), or narrow viewports
+  // - NARROW_WIDTH_QUERY: strictly horizontal space (<= 900px) controlling whether right-side HDL docking is available
+  const TOUCH_UI_QUERY = '(max-width: 900px), (pointer: coarse), (max-height: 520px)';
+  const NARROW_WIDTH_QUERY = '(max-width: 900px)';
+
+  const [isTouchUi, setIsTouchUi] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia(TOUCH_UI_QUERY).matches : false,
   );
   const [leftSidebarOpen, setLeftSidebarOpen] = useState(() =>
-    typeof window !== 'undefined' ? !window.matchMedia('(max-width: 900px)').matches : true,
+    typeof window !== 'undefined' ? !window.matchMedia(TOUCH_UI_QUERY).matches : true,
   );
   const [rightSidebarOpen, setRightSidebarOpen] = useState(() =>
-    typeof window !== 'undefined' ? !window.matchMedia('(max-width: 900px)').matches : true,
+    typeof window !== 'undefined' ? !window.matchMedia(TOUCH_UI_QUERY).matches : true,
   );
   const canvasHostRef = useRef<HTMLDivElement>(null);
 
-  // Track responsive mobile breakpoint so sidebars default to drawers on phones/small viewports
+  // Track touch/tablet UI vs narrow width independently so iPad landscape keeps touch drawers AND right-side HDL docking
   useEffect(() => {
-    const mq = window.matchMedia('(max-width: 900px)');
-    const onChange = (e: MediaQueryListEvent) => {
-      setIsMobile(e.matches);
+    const touchMq = window.matchMedia(TOUCH_UI_QUERY);
+    const narrowMq = window.matchMedia(NARROW_WIDTH_QUERY);
+    const onTouchChange = (e: MediaQueryListEvent) => {
+      setIsTouchUi(e.matches);
       if (e.matches) {
         setLeftSidebarOpen(false);
         setRightSidebarOpen(false);
-        setHdlDockPos('bottom');
       } else {
         setLeftSidebarOpen(true);
         setRightSidebarOpen(true);
       }
     };
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
+    const onNarrowChange = (e: MediaQueryListEvent) => {
+      if (e.matches) {
+        setHdlDockPos('bottom');
+      }
+    };
+    touchMq.addEventListener('change', onTouchChange);
+    narrowMq.addEventListener('change', onNarrowChange);
+    return () => {
+      touchMq.removeEventListener('change', onTouchChange);
+      narrowMq.removeEventListener('change', onNarrowChange);
+    };
   }, []);
 
   const toggleLeftSidebar = useCallback(() => {
     setLeftSidebarOpen((open) => {
       const next = !open;
-      if (next && isMobile) setRightSidebarOpen(false);
+      if (next && isTouchUi) setRightSidebarOpen(false);
       return next;
     });
-  }, [isMobile]);
+  }, [isTouchUi]);
 
   const toggleRightSidebar = useCallback(() => {
     setRightSidebarOpen((open) => {
       const next = !open;
-      if (next && isMobile) setLeftSidebarOpen(false);
+      if (next && isTouchUi) setLeftSidebarOpen(false);
       return next;
     });
-  }, [isMobile]);
+  }, [isTouchUi]);
 
   const handleNewHdlCircuit = useCallback(() => {
     const nonStubCount = Object.values(project.circuits).filter((c) => !c.isStub).length + 1;
@@ -510,8 +525,8 @@ export const App: React.FC = () => {
     const extra = subcircuitId ? { subcircuitId, displayMode: 'live' as const } : undefined;
     const label = subcircuitId ? project.circuits[subcircuitId]?.name : undefined;
     store.addGate(type, cx + jitter, cy + jitter, extra, label);
-    // On mobile tap-add, keep the left sidebar open per UX design and give clear feedback
-    if (isMobile) {
+    // On touch/mobile tap-add, keep the left sidebar open per UX design and give clear feedback
+    if (isTouchUi) {
       const displayName = subcircuitId
         ? (project.circuits[subcircuitId]?.name ?? 'モジュール')
         : GATE_CATALOG[type].name;
@@ -599,7 +614,7 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className="app-shell"
+      className={`app-shell ${isTouchUi ? 'touch-ui' : ''}`}
       onDragOver={(e) => {
         if (draggingGate) {
           setDragCursor({ x: e.clientX, y: e.clientY });
@@ -651,7 +666,7 @@ export const App: React.FC = () => {
       />
 
       <main className="workspace-main">
-        {isMobile && (leftSidebarOpen || rightSidebarOpen) && (
+        {isTouchUi && (leftSidebarOpen || rightSidebarOpen) && (
           <div
             className="mobile-drawer-backdrop"
             onClick={() => {
@@ -665,15 +680,15 @@ export const App: React.FC = () => {
           <ComponentPalette
             project={project}
             editLocked={editLocked}
-            isMobile={isMobile}
+            isMobile={isTouchUi}
             onCloseSidebar={() => setLeftSidebarOpen(false)}
             onQuickAddGate={handleQuickAddGate}
             onDragStartGate={(payload, cx, cy) => {
               setDraggingGate(payload);
               setDragCursor({ x: cx, y: cy });
               setDragOverCanvas(false);
-              // On mobile, dragging a component out of the left catalog auto-closes the drawer!
-              if (isMobile) setLeftSidebarOpen(false);
+              // On touch/mobile UI, dragging a component out of the left catalog auto-closes the drawer!
+              if (isTouchUi) setLeftSidebarOpen(false);
             }}
             onDragMoveGate={(cx, cy) => setDragCursor({ x: cx, y: cy })}
             onTouchDropGate={handleTouchDropGate}

@@ -47,15 +47,19 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
 
   const [box, setBox] = useState(() => {
     const isNarrow = window.innerWidth <= 900;
+    const isShort = window.innerHeight <= 520;
     const w = isNarrow
-      ? Math.max(300, window.innerWidth - 16)
+      ? Math.max(280, window.innerWidth - 16)
       : Math.min(760, Math.max(MIN_W, Math.round(window.innerWidth * 0.56)));
-    const h = isNarrow
-      ? Math.max(300, Math.round(window.innerHeight * 0.68))
-      : Math.min(540, Math.max(MIN_H, Math.round(window.innerHeight * 0.6)));
+    const maxH = Math.max(220, window.innerHeight - (isShort ? 64 : 96));
+    const h = isShort
+      ? Math.min(maxH, Math.max(220, Math.round(window.innerHeight * 0.78)))
+      : isNarrow
+        ? Math.min(maxH, Math.max(280, Math.round(window.innerHeight * 0.68)))
+        : Math.min(540, Math.max(MIN_H, Math.round(window.innerHeight * 0.6)));
     return {
       x: isNarrow ? 8 : Math.max(24, Math.round((window.innerWidth - w) / 2) + 40),
-      y: isNarrow ? 76 : Math.max(88, Math.round((window.innerHeight - h) / 2)),
+      y: isShort ? 52 : isNarrow ? 76 : Math.max(88, Math.round((window.innerHeight - h) / 2)),
       w,
       h,
     };

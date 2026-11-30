@@ -3110,25 +3110,229 @@ body,
   }
 }
 
-/* --- Mobile / Smartphone Responsive Layout (<= 900px) --- */
+/* ============================================================================
+ * 3-Axis Responsive Layout:
+ * 1. `.app-shell.touch-ui`  — Touch devices (phones & iPads portrait/landscape) or <= 900px / <= 520px height
+ * 2. `@media (max-width: 900px)` — Narrow width (hides right-side HDL dock toggle; 2-row tabs when tall enough)
+ * 3. `@media (max-height: 520px)` — Short smartphone landscape (compact single-row tabs & slim topbar)
+ * ============================================================================ */
+
+/* --- Axis 1: Touch & Tablet / Mobile Drawer UI --- */
+.app-shell.touch-ui .topbar-row.main-toolbar {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 6px;
+  padding: 5px 8px;
+  scrollbar-width: none;
+}
+
+.app-shell.touch-ui .topbar-row.main-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.app-shell.touch-ui .project-name-input {
+  width: 112px;
+}
+
+.app-shell.touch-ui .tabs-list,
+.app-shell.touch-ui .tabs-actions {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.app-shell.touch-ui .tabs-list::-webkit-scrollbar,
+.app-shell.touch-ui .tabs-actions::-webkit-scrollbar {
+  display: none;
+}
+
+.app-shell.touch-ui .signal-legend {
+  display: none;
+}
+
+.app-shell.touch-ui .workspace-main {
+  position: relative;
+}
+
+.app-shell.touch-ui .sidebar-slot.sidebar-left,
+.app-shell.touch-ui .sidebar-slot.sidebar-right {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 45;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.72);
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
+}
+
+.app-shell.touch-ui .sidebar-slot.sidebar-left {
+  left: 0;
+  width: min(82vw, 296px) !important;
+}
+
+.app-shell.touch-ui .sidebar-slot.sidebar-left.open {
+  transform: translateX(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.app-shell.touch-ui .sidebar-slot.sidebar-left.closed {
+  transform: translateX(-105%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.app-shell.touch-ui .sidebar-slot.sidebar-right {
+  right: 0;
+  width: min(86vw, 316px) !important;
+}
+
+.app-shell.touch-ui .sidebar-slot.sidebar-right.open {
+  transform: translateX(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.app-shell.touch-ui .sidebar-slot.sidebar-right.closed {
+  transform: translateX(105%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.app-shell.touch-ui .sidebar-slot > .palette-panel,
+.app-shell.touch-ui .sidebar-slot > .inspector-panel {
+  width: 100%;
+  height: 100%;
+}
+
+.app-shell.touch-ui .context-menu {
+  max-height: calc(100vh - 20px);
+  overflow-y: auto;
+}
+
+.app-shell.touch-ui .canvas-floating-toggle {
+  padding: 0 8px;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.app-shell.touch-ui .wiring-banner,
+.app-shell.touch-ui .paused-banner,
+.app-shell.touch-ui .run-banner {
+  top: 48px;
+  max-width: calc(100% - 24px);
+}
+
+/* Clean, compact single-row bottom status bar on touch devices */
+.app-shell.touch-ui .canvas-statusbar {
+  bottom: max(10px, env(safe-area-inset-bottom));
+  left: 8px;
+  right: 8px;
+  gap: 6px;
+}
+
+.app-shell.touch-ui .statusbar-left {
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.app-shell.touch-ui .statusbar-left::-webkit-scrollbar {
+  display: none;
+}
+
+.app-shell.touch-ui .status-chip {
+  padding: 4px 7px;
+  font-size: 10.5px;
+}
+
+.app-shell.touch-ui .status-chip-route,
+.app-shell.touch-ui .input-mode-toggle {
+  display: none;
+}
+
+.app-shell.touch-ui .zoom-controls {
+  gap: 2px;
+  padding: 2px 4px;
+  flex-shrink: 0;
+}
+
+.app-shell.touch-ui .zoom-controls .icon-btn {
+  padding: 4px 5px;
+}
+
+.app-shell.touch-ui .zoom-pct {
+  min-width: 34px;
+  font-size: 10.5px;
+}
+
+/* Tactile touch resize grips for bottom AND right-docked HDL / Watch panels (iPad landscape included) */
+.app-shell.touch-ui .hdl-resize-handle.handle-bottom {
+  position: relative;
+  top: auto;
+  left: auto;
+  right: auto;
+  height: 18px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-surface);
+  border-bottom: 1px solid rgba(51, 65, 85, 0.45);
+  touch-action: none;
+}
+
+.app-shell.touch-ui .hdl-resize-handle.handle-bottom:hover {
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.app-shell.touch-ui .hdl-resize-handle.handle-bottom .hdl-resize-grip {
+  display: block;
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: #64748b;
+}
+
+.app-shell.touch-ui .hdl-resize-handle.handle-right {
+  width: 14px;
+  left: -7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+
+.app-shell.touch-ui .hdl-resize-handle.handle-right .hdl-resize-grip {
+  display: block;
+  width: 4px;
+  height: 38px;
+  border-radius: 999px;
+  background: #64748b;
+}
+
+.app-shell.touch-ui .live-popup-resize {
+  width: 24px;
+  height: 24px;
+}
+
+/* --- Axis 2: Narrow Width (<= 900px) — keeps HDL right-dock button visible on iPad landscape (> 900px)! --- */
 @media (max-width: 900px) {
-  .topbar-row.main-toolbar {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    gap: 6px;
-    padding: 5px 8px;
-    scrollbar-width: none;
+  .watch-list-col {
+    width: 175px;
   }
 
-  .topbar-row.main-toolbar::-webkit-scrollbar {
+  .hdl-dock-toggle-btn {
     display: none;
   }
 
-  .project-name-input {
-    width: 112px;
+  .hdl-dock-header {
+    padding-right: 40px;
   }
+}
 
-  /* Separate circuit tabs and actions (ウォッチ/波形, HDLソース, シンボル定義) into two clean rows on mobile */
+/* Separate circuit tabs and actions into 2 rows ONLY on portrait/tall narrow screens (phones & iPad portrait) */
+@media (max-width: 900px) and (min-height: 521px) {
   .topbar-row.tabs-bar {
     flex-direction: column;
     align-items: stretch;
@@ -3138,190 +3342,98 @@ body,
 
   .tabs-list {
     width: 100%;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .tabs-list::-webkit-scrollbar {
-    display: none;
   }
 
   .tabs-actions {
     width: 100%;
-    overflow-x: auto;
     gap: 6px;
     padding-top: 5px;
     border-top: 1px solid var(--border);
+  }
+}
+
+/* --- Axis 3: Smartphone Landscape / Short Viewport (<= 520px height) — slim single-row header --- */
+@media (max-height: 520px) {
+  .topbar-row.main-toolbar {
+    padding: 3px 8px;
+    gap: 4px;
+  }
+
+  .brand-logo-text {
+    display: none;
+  }
+
+  .brand-logo {
+    gap: 5px;
+  }
+
+  .project-name-input {
+    width: 96px;
+    padding: 2px 6px;
+    font-size: 11.5px;
+  }
+
+  .main-toolbar .pill-btn,
+  .main-toolbar .icon-btn,
+  .main-toolbar .compact-select {
+    padding: 3px 7px;
+    font-size: 11px;
+  }
+
+  .topbar-row.tabs-bar {
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 6px;
+    padding: 2px 8px;
+    overflow-x: auto;
     scrollbar-width: none;
   }
 
-  .tabs-actions::-webkit-scrollbar {
+  .topbar-row.tabs-bar::-webkit-scrollbar {
     display: none;
   }
 
-  .signal-legend {
-    display: none;
+  .tabs-list {
+    width: auto;
+    flex: 1 1 auto;
+    gap: 3px;
   }
 
-  .workspace-main {
-    position: relative;
+  .tabs-actions {
+    width: auto;
+    flex-shrink: 0;
+    gap: 4px;
+    padding-top: 0;
+    border-top: none;
   }
 
-  .sidebar-slot.sidebar-left,
-  .sidebar-slot.sidebar-right {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    z-index: 45;
-    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.72);
-    transition:
-      transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 180ms ease;
+  .circuit-tab {
+    padding: 3px 7px;
+    font-size: 11px;
   }
 
-  .context-menu {
-    max-height: calc(100vh - 20px);
-    overflow-y: auto;
+  .tab-add,
+  .tabs-actions .mini-btn {
+    padding: 3px 7px;
+    font-size: 11px;
   }
 
   .canvas-floating-toggle {
-    padding: 0 8px;
-    gap: 5px;
-    font-size: 11px;
+    top: 6px;
+    height: 26px;
+    font-size: 10.5px;
   }
 
   .wiring-banner,
   .paused-banner,
   .run-banner {
-    top: 48px;
-    max-width: calc(100% - 24px);
+    top: 38px;
+    padding: 3px 10px;
+    font-size: 11px;
   }
 
-  /* Clean, compact single-row bottom status bar on smartphones */
   .canvas-statusbar {
-    bottom: max(10px, env(safe-area-inset-bottom));
-    left: 8px;
-    right: 8px;
-    gap: 6px;
-  }
-
-  .statusbar-left {
-    gap: 5px;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .statusbar-left::-webkit-scrollbar {
-    display: none;
-  }
-
-  .status-chip {
-    padding: 4px 7px;
-    font-size: 10.5px;
-  }
-
-  .status-chip-route,
-  .input-mode-toggle {
-    display: none;
-  }
-
-  .zoom-controls {
-    gap: 2px;
-    padding: 2px 4px;
-    flex-shrink: 0;
-  }
-
-  .zoom-controls .icon-btn {
-    padding: 4px 5px;
-  }
-
-  .zoom-pct {
-    min-width: 34px;
-    font-size: 10.5px;
-  }
-
-  .sidebar-slot.sidebar-left {
-    left: 0;
-    width: min(82vw, 286px) !important;
-  }
-
-  .sidebar-slot.sidebar-left.open {
-    transform: translateX(0);
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  .sidebar-slot.sidebar-left.closed {
-    transform: translateX(-105%);
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  .sidebar-slot.sidebar-right {
-    right: 0;
-    width: min(86vw, 308px) !important;
-  }
-
-  .sidebar-slot.sidebar-right.open {
-    transform: translateX(0);
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  .sidebar-slot.sidebar-right.closed {
-    transform: translateX(105%);
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  .sidebar-slot > .palette-panel,
-  .sidebar-slot > .inspector-panel {
-    width: 100%;
-    height: 100%;
-  }
-
-  .watch-list-col {
-    width: 175px;
-  }
-
-  /* Mobile HDL & Watch bottom panels: hide desktop right-dock toggle & provide tactile touch resize grip */
-  .hdl-dock-toggle-btn {
-    display: none;
-  }
-
-  .hdl-dock-header {
-    padding-right: 40px;
-  }
-
-  .hdl-resize-handle.handle-bottom {
-    position: relative;
-    top: auto;
-    left: auto;
-    right: auto;
-    height: 18px;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--bg-surface);
-    border-bottom: 1px solid rgba(51, 65, 85, 0.45);
-    touch-action: none;
-  }
-
-  .hdl-resize-handle.handle-bottom:hover {
-    background: rgba(56, 189, 248, 0.14);
-  }
-
-  .hdl-resize-grip {
-    display: block;
-    width: 38px;
-    height: 4px;
-    border-radius: 999px;
-    background: #64748b;
-  }
-
-  .live-popup-resize {
-    width: 24px;
-    height: 24px;
+    bottom: max(6px, env(safe-area-inset-bottom));
   }
 }

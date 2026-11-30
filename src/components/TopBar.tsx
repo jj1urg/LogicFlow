@@ -120,7 +120,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div className="toolbar-group brand-group">
           <div className="brand-logo" title={`LogicFlow ${APP_VERSION.full}`}>
             <Cpu size={18} className="accent-green" />
-            <span>LogicFlow</span>
+            <span className="brand-logo-text">LogicFlow</span>
             <span className="brand-version">{APP_VERSION.short}</span>
           </div>
           <input
