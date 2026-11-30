@@ -8,6 +8,7 @@ import {
   GRID_SIZE,
   snapToGrid,
 } from './catalog';
+import { overbarToIdentString } from './labelFormat';
 import { fromLiteral, toBinString } from './logic4';
 import { createBatchWireRouter } from './routing';
 import {
@@ -4586,7 +4587,8 @@ export function resynthesizeHdlProject(
 // ============================================================================
 
 function sanitizeIdent(s: string, fallback: string): string {
-  const cleaned = s.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^(\d)/, '_$1');
+  const normalized = overbarToIdentString(s);
+  const cleaned = normalized.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^(\d)/, '_$1');
   return cleaned || fallback;
 }
 

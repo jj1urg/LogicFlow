@@ -93,6 +93,11 @@ body,
   color: var(--accent-amber);
 }
 
+.overbar-seg {
+  text-decoration: overline;
+  text-decoration-thickness: 1.15px;
+}
+
 .project-name-input {
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);

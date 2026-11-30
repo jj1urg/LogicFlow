@@ -26,6 +26,7 @@ import {
 import { resolveOpenTabIds } from '../core/tabs';
 import { ProjectDocument, SubcircuitDisplayMode } from '../core/types';
 import { APP_VERSION } from '../core/version';
+import { OverbarText } from './OverbarText';
 
 interface TopBarProps {
   project: ProjectDocument;
@@ -416,7 +417,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                     }}
                   />
                 ) : (
-                  <span className="tab-name">{c.name}</span>
+                  <span className="tab-name">
+                    <OverbarText text={c.name} />
+                  </span>
                 )}
                 <button
                   className="tab-close"

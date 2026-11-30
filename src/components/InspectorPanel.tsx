@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { GATE_CATALOG, getCompatibleReplacementTypes } from '../core/catalog';
 import { formatWatchValue, sampleWatchedSignals, WatchRadix, WatchTarget } from '../core/debug';
+import { OverbarText } from './OverbarText';
 import {
   BIT_X,
   dominantState,
@@ -237,7 +238,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <div key={t.id} className="live-signal-card inspector-watch-card">
                     <div className="signal-card-header inspector-watch-card-head">
                       <span className="inspector-watch-label" title={t.label}>
-                        {t.label}
+                        <OverbarText text={t.label} />
                       </span>
                       <div className="watch-row-acts">
                         <button
@@ -401,7 +402,7 @@ const GateInspector: React.FC<{
           <input
             value={gate.label}
             onChange={(e) => onUpdate({ label: e.target.value })}
-            placeholder="例: U1, A0, CLK"
+            placeholder="例: U1, ~{RST}, CLK"
           />
         </div>
         <div className="field-row">
@@ -622,7 +623,7 @@ const GateInspector: React.FC<{
             <input
               value={p.netName ?? ''}
               onChange={(e) => onUpdate({}, { netName: e.target.value })}
-              placeholder="同じ名前同士を接続"
+              placeholder="同名接続 (例: ~{CS} で上線)"
             />
           </div>
         )}
@@ -833,7 +834,7 @@ const WireInspector: React.FC<{
         <input
           value={wire.netLabel ?? ''}
           onChange={(e) => onUpdate({ netLabel: e.target.value || undefined })}
-          placeholder="同名ネットと自動接続"
+          placeholder="同名接続 (例: ~{RST} で上線)"
         />
       </div>
       <div className="field-row">

@@ -413,7 +413,10 @@ export const App: React.FC = () => {
 
   const quickEditWireLabel = useCallback(
     (wire: Wire) => {
-      const next = window.prompt('ワイヤーのネットラベルを入力 (空欄で解除):', wire.netLabel ?? '');
+      const next = window.prompt(
+        'ワイヤーのネットラベルを入力 (空欄で解除 / ~{信号名} で上線表示):',
+        wire.netLabel ?? '',
+      );
       if (next !== null) {
         store.updateWire(wire.id, { netLabel: next.trim() || undefined });
       }
@@ -980,7 +983,10 @@ export const App: React.FC = () => {
           onOpenHdlSource={(cid) => setHdlSourceCircuitId(cid)}
           onOpenMemoryEditor={(gid) => setMemoryGateId(gid)}
           onAddTunnelAt={(pt: Point) => {
-            const name = window.prompt('ネットラベル (トンネル) 名:', 'NET_1');
+            const name = window.prompt(
+              'ネットラベル (トンネル) 名 (~{信号名} で上線表示):',
+              'NET_1',
+            );
             if (name?.trim()) {
               store.addGate(
                 'TUNNEL',

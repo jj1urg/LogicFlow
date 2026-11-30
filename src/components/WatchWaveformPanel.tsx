@@ -22,6 +22,7 @@ import {
   WatchTarget,
   WaveformStep,
 } from '../core/debug';
+import { OverbarText } from './OverbarText';
 import {
   BIT_0,
   BIT_1,
@@ -602,7 +603,7 @@ export const WatchWaveformPanel: React.FC<WatchWaveformPanelProps> = ({
                   <div key={t.id} className="watch-row" style={{ height: ROW_H }}>
                     <span className="watch-dot" style={{ backgroundColor: color }} />
                     <span className="watch-name" title={t.label}>
-                      {t.label}
+                      <OverbarText text={t.label} />
                     </span>
                     {bw > 1 && <span className="watch-width">{bw}b</span>}
                     <span

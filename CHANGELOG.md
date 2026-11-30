@@ -6,6 +6,16 @@
 
 ---
 
+## 2026-12-01 — v0.21-r0.0 否定信号ラベルの上線表記（`~{信号名}`）対応
+
+### 実施内容
+
+- **KiCad 風の否定信号上線記法 `~{信号名}` に全面対応** (`src/core/labelFormat.ts`, `src/canvas/overbarText.ts`, `src/canvas/renderer.ts`, `src/components/OverbarText.tsx`, `src/components/Modals.tsx`, `src/components/WatchWaveformPanel.tsx`, `src/components/InspectorPanel.tsx`, `src/components/TopBar.tsx`, `src/App.tsx`, `src/styles.css`, `src/core/hdl.ts`):
+  - パーツのラベル名・モジュール端子（`MODULE_IN` / `MODULE_OUT` / サブ回路ピン）・ネットラベル / トンネル・ワイヤーのネットラベル・ピンホバーツールチップ・シンボル定義エディタプレビュー・ウォッチ／波形パネル・タブ名において、`~{RST}` や `WR_~{EN}`・`~{CS}/~{WE}` のように記述すると該当部分に上線（オーバーバー）を描画します。
+  - Canvas 描画幅計測（トンネルの引き出し線長・ネットラベルバッジ幅・サブ回路ピンタグ幅・ツールチップ幅）も可視テキスト幅へ合わせ、上線と枠線が重ならない余白を確保しました。
+  - Verilog エクスポート時は `~{RST}` → `RST_n` のように安全な負論理識別子へ自動正規化し、`RST` と衝突せずに有効な Verilog を出力します。
+  - 専用ユニットテストを追加しました (`tests/label_format.test.ts`)。
+
 ## 2026-12-01 — v0.20-r5.1 開発ロードマップ拡充（教育向け FPGA エクスポート構想・LogicFlow Analog 追加）
 
 ### 実施内容

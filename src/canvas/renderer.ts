@@ -6,6 +6,8 @@ import {
   getSevenSegConfig,
   GRID_SIZE,
 } from '../core/catalog';
+import { hasOverbarMarkup } from '../core/labelFormat';
+import { drawOverbarText, measureOverbarText } from './overbarText';
 import {
   BIT_0,
   BIT_1,
@@ -654,9 +656,12 @@ function drawWire(
       }
     }
     const text = isBus ? `${wire.netLabel}[${val!.width}]` : wire.netLabel;
+    const hasBar = hasOverbarMarkup(text);
     ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
-    const tw = ctx.measureText(text).width + 10;
-    roundRect(ctx, bestMid.x - tw / 2, bestMid.y - 16, tw, 15, 4);
+    const tw = measureOverbarText(ctx, text) + 10;
+    const boxH = hasBar ? 17 : 15;
+    const boxY = hasBar ? bestMid.y - 17.5 : bestMid.y - 16;
+    roundRect(ctx, bestMid.x - tw / 2, boxY, tw, boxH, 4);
     ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
     ctx.fill();
     ctx.strokeStyle = color;
@@ -665,7 +670,7 @@ function drawWire(
     ctx.fillStyle = '#e2e8f0';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, bestMid.x, bestMid.y - 8.5);
+    drawOverbarText(ctx, text, bestMid.x, hasBar ? bestMid.y - 7.8 : bestMid.y - 8.5);
   }
 
   ctx.restore();
@@ -896,21 +901,22 @@ function drawGate(
         ctx.save();
         const tx = pin.side === 'left' ? pin.x + 6 : pin.side === 'right' ? pin.x - 6 : pin.x;
         const ty = pin.side === 'top' ? pin.y + 11 : pin.side === 'bottom' ? pin.y - 10 : pin.y;
+        const hasBar = hasOverbarMarkup(pin.name);
         ctx.textAlign = pin.side === 'left' ? 'left' : pin.side === 'right' ? 'right' : 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-        const w = ctx.measureText(pin.name).width + 6;
+        const w = measureOverbarText(ctx, pin.name) + 6;
         const rx = pin.side === 'left' ? tx - 2 : pin.side === 'right' ? tx - w + 2 : tx - w / 2;
-        ctx.fillRect(rx, ty - 6, w, 12);
+        ctx.fillRect(rx, hasBar ? ty - 7.5 : ty - 6, w, hasBar ? 14 : 12);
         ctx.fillStyle = '#cbd5e1';
-        ctx.fillText(pin.name, tx, ty);
+        drawOverbarText(ctx, pin.name, tx, ty);
         ctx.restore();
       } else {
         const tx = pin.side === 'left' ? pin.x + 7 : pin.side === 'right' ? pin.x - 7 : pin.x;
         const ty = pin.side === 'top' ? pin.y + 10 : pin.side === 'bottom' ? pin.y - 9 : pin.y;
         ctx.textAlign = pin.side === 'left' ? 'left' : pin.side === 'right' ? 'right' : 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(pin.name, tx, ty);
+        drawOverbarText(ctx, pin.name, tx, ty);
       }
     }
   }
@@ -972,7 +978,7 @@ function drawGate(
     ctx.fillStyle = '#cbd5e1';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
-    ctx.fillText(gate.label, gate.x, bounds.y - 6);
+    drawOverbarText(ctx, gate.label, gate.x, bounds.y - 6);
     ctx.restore();
   }
 }
@@ -1574,7 +1580,7 @@ function drawModulePortGate(
   ctx.textBaseline = 'middle';
   const lbl =
     bw > 1 ? `${gate.label || (isIn ? 'IN' : 'OUT')}[${bw}]` : gate.label || (isIn ? 'IN' : 'OUT');
-  ctx.fillText(lbl, -4, 0);
+  drawOverbarText(ctx, lbl, -4, 0, hw * 2 - 16);
 }
 
 function drawTunnelGate(
@@ -1591,7 +1597,7 @@ function drawTunnelGate(
   const label = bw > 1 ? `${rawName}[${bw}]` : rawName;
 
   ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-  const textW = ctx.measureText(label).width;
+  const textW = measureOverbarText(ctx, label);
 
   // Compact KiCad-style minimal hexagonal terminal glyph right at the connection pin (-hw, 0)
   const gx0 = -hw;
@@ -1628,18 +1634,19 @@ function drawTunnelGate(
   ctx.globalAlpha = 1;
 
   // Label rendered cleanly outside the compact glyph (kept upright when rotated 180°)
+  const hasBar = hasOverbarMarkup(label);
   ctx.save();
   ctx.fillStyle = showSignals && sig.bit !== BIT_0 ? sig.color : '#e2e8f0';
   ctx.textBaseline = 'bottom';
   if (gate.rotation === 180) {
-    ctx.translate(labelStartX + textW / 2, -3.5);
+    ctx.translate(labelStartX + textW / 2, hasBar ? -5.5 : -3.5);
     ctx.rotate(Math.PI);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    ctx.fillText(label, 0, 0);
+    drawOverbarText(ctx, label, 0, 0);
   } else {
     ctx.textAlign = 'left';
-    ctx.fillText(label, labelStartX, -3.5);
+    drawOverbarText(ctx, label, labelStartX, -3.5);
   }
   ctx.restore();
 }
@@ -1696,7 +1703,7 @@ function drawInterfaceGate(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const mode = gate.props.bundleMode === 'unpack' ? 'UNPACK' : 'PACK';
-  ctx.fillText(`${gate.props.interfaceName || 'if'} (${mode})`, 0, -hh + 10);
+  drawOverbarText(ctx, `${gate.props.interfaceName || 'if'} (${mode})`, 0, -hh + 10);
 }
 
 function drawIcBlockGate(
@@ -1814,7 +1821,7 @@ function drawSubcircuitGate(
         ? '◎ VIEW'
         : 'BOX';
   const title = `${subDoc?.name ?? 'Module'}  [${badge}]`;
-  ctx.fillText(title, 0, -hh + headerH / 2 + 1);
+  drawOverbarText(ctx, title, 0, -hh + headerH / 2 + 1);
   ctx.restore();
 
   if (isStub) {
@@ -1895,7 +1902,7 @@ function drawSubcircuitGate(
     ctx.font = '700 12px ui-monospace, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(subDoc?.name ?? 'MODULE', 0, 8);
+    drawOverbarText(ctx, subDoc?.name ?? 'MODULE', 0, 8);
   }
 }
 
@@ -1944,7 +1951,7 @@ function drawPinTooltip(
   ctx.translate(hit.pos.x, hit.pos.y - 16 * inv);
   ctx.scale(inv, inv);
   ctx.font = '600 11px ui-monospace, SFMono-Regular, monospace';
-  const tw = ctx.measureText(text).width + 14;
+  const tw = measureOverbarText(ctx, text) + 14;
   roundRect(ctx, -tw / 2, -20, tw, 22, 5);
   ctx.fillStyle = 'rgba(15, 23, 42, 0.96)';
   ctx.fill();
@@ -1954,7 +1961,7 @@ function drawPinTooltip(
   ctx.fillStyle = '#f8fafc';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, 0, -9);
+  drawOverbarText(ctx, text, 0, -9);
   ctx.restore();
 }
 

@@ -19,6 +19,7 @@ import {
   PinSide,
   ProjectDocument,
 } from '../core/types';
+import { OverbarText, SvgOverbarSpans } from './OverbarText';
 
 // --- 1. Verilog / SystemVerilog Multi-File Import Modal ---
 
@@ -475,6 +476,7 @@ export const SymbolEditorModal: React.FC<{
                           <input
                             value={p.name}
                             onChange={(e) => updatePin(p.portGateId, { name: e.target.value })}
+                            placeholder="例: ~{RST}"
                           />
                         </td>
                         <td>{p.bitWidth}b</td>
@@ -530,7 +532,7 @@ export const SymbolEditorModal: React.FC<{
                   fontWeight="700"
                   fontFamily="monospace"
                 >
-                  {circuit.name}
+                  <SvgOverbarSpans text={circuit.name} />
                 </text>
                 {(['left', 'right', 'top', 'bottom'] as PinSide[]).map((side) => {
                   const list = pins
@@ -560,7 +562,7 @@ export const SymbolEditorModal: React.FC<{
                           fontSize="9.5"
                           fontFamily="monospace"
                         >
-                          {p.name}
+                          <SvgOverbarSpans text={p.name} />
                         </text>
                       </g>
                     );
@@ -622,7 +624,8 @@ export const MemoryEditorModal: React.FC<{
       <div className="modal-card wide" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div className="modal-title">
-            {gate.type} HEX エディタ — {gate.label || gate.id} ({size} × {dataBits} bit)
+            {gate.type} HEX エディタ — <OverbarText text={gate.label || gate.id} /> ({size} ×{' '}
+            {dataBits} bit)
           </div>
           <button className="icon-btn" onClick={onClose}>
             <X size={16} />
