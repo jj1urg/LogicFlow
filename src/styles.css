@@ -1319,7 +1319,210 @@ body,
   align-items: start;
 }
 
+.modal-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.symbol-mode-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.symbol-mode-pill.auto {
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+}
+
+.symbol-mode-pill.custom {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.symbol-editor-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.symbol-size-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.symbol-side-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.symbol-side-group {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 7px 8px;
+  transition:
+    border-color 0.12s,
+    background 0.12s;
+}
+
+.symbol-side-group.drop-target {
+  border-color: var(--accent-blue);
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.symbol-side-group-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+
+.symbol-side-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
+.symbol-side-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.symbol-side-empty {
+  border: 1px dashed var(--border-strong);
+  border-radius: 6px;
+  padding: 8px 10px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.symbol-pin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.symbol-pin-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  cursor: grab;
+  transition:
+    border-color 0.12s,
+    opacity 0.12s,
+    background 0.12s;
+}
+
+.symbol-pin-row:hover {
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.symbol-pin-row.dragging-pin {
+  opacity: 0.45;
+  cursor: grabbing;
+}
+
+.symbol-pin-row.drop-before::before,
+.symbol-pin-row.drop-after::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent-blue);
+  pointer-events: none;
+}
+
+.symbol-pin-row.drop-before::before {
+  top: -3px;
+}
+
+.symbol-pin-row.drop-after::after {
+  bottom: -3px;
+}
+
+.symbol-pin-grip {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.symbol-pin-name-input {
+  flex: 1;
+  min-width: 72px;
+  background: var(--bg-root);
+  border: 1px solid var(--border-strong);
+  color: var(--text-main);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.symbol-pin-name-input:focus {
+  outline: none;
+  border-color: var(--accent-blue);
+}
+
+.symbol-pin-bw {
+  font-size: 10.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.symbol-pin-side-select {
+  background: var(--bg-root);
+  border: 1px solid var(--border-strong);
+  color: var(--text-main);
+  border-radius: 4px;
+  padding: 2px 4px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.symbol-pin-step-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.symbol-modal-footer {
+  justify-content: space-between;
+}
+
+.symbol-footer-left,
+.symbol-footer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .symbol-preview-box {
+  position: sticky;
+  top: 0;
   background: #0b1120;
   border: 1px solid var(--border-strong);
   border-radius: 8px;
@@ -1327,6 +1530,20 @@ body,
   align-items: center;
   justify-content: center;
   padding: 8px;
+}
+
+@media (max-width: 720px) {
+  .symbol-editor-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .symbol-size-row {
+    grid-template-columns: 1fr;
+  }
+
+  .symbol-preview-box {
+    position: static;
+  }
 }
 
 .pin-table,

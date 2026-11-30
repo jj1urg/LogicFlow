@@ -4,10 +4,12 @@ import {
   GateInstance,
   GateProps,
   GateType,
+  ModuleSymbolPin,
   PinDef,
   PinSide,
   Point,
   ProjectDocument,
+  SubcircuitDisplayMode,
 } from './types';
 
 export const GRID_SIZE = 20;
@@ -43,7 +45,7 @@ export const GATE_CATALOG: Record<GateType, GateCatalogEntry> = {
     description: 'モジュール外部からの入力端子（単独実行時はトグル可能）',
     defaultWidth: 64,
     defaultHeight: 36,
-    defaultProps: { bitWidth: 1, value: '0', portSide: 'left', portOrder: 0 },
+    defaultProps: { bitWidth: 1, value: '0' },
   },
   MODULE_OUT: {
     type: 'MODULE_OUT',
@@ -53,7 +55,7 @@ export const GATE_CATALOG: Record<GateType, GateCatalogEntry> = {
     description: 'モジュール外部への出力端子',
     defaultWidth: 64,
     defaultHeight: 36,
-    defaultProps: { bitWidth: 1, portSide: 'right', portOrder: 0 },
+    defaultProps: { bitWidth: 1 },
   },
   TOGGLE: {
     type: 'TOGGLE',
@@ -534,21 +536,141 @@ export function getGateSize(
       return { width: sub.symbolConfig.width, height: sub.symbolConfig.height };
     }
     const ports = getSubcircuitPins(sub);
-    const leftCount = ports.filter((pt) => pt.side === 'left').length;
-    const rightCount = ports.filter((pt) => pt.side === 'right').length;
-    const topCount = ports.filter((pt) => pt.side === 'top').length;
-    const bottomCount = ports.filter((pt) => pt.side === 'bottom').length;
-    const maxV = Math.max(leftCount, rightCount, 2);
-    const maxH = Math.max(topCount, bottomCount, 2);
-    const displayMode = p.displayMode ?? 'live';
-    const minW = displayMode === 'box' ? 120 : 180;
-    const minH = displayMode === 'box' ? 80 : 120;
-    return {
-      width: Math.max(minW, snapToGrid(maxH * 40 + 40, GRID_SIZE)),
-      height: Math.max(minH, snapToGrid(maxV * GRID_SIZE + 40, GRID_SIZE)),
-    };
+    return computeAutoSymbolSize(ports, p.displayMode ?? 'live');
   }
   return { width: entry.defaultWidth, height: entry.defaultHeight };
+}
+
+const OPPOSITE_SIDE: Record<PinSide, PinSide> = {
+  left: 'right',
+  right: 'left',
+  top: 'bottom',
+  bottom: 'top',
+};
+
+/**
+ * Derive default symbol placement edge for a MODULE_IN / MODULE_OUT gate:
+ * opposite to the world-space edge where the gate's own connection pin sits.
+ * e.g. MODULE_IN (rotation 0, pin on right) -> symbol left edge;
+ *      MODULE_IN (rotation 90, pin on bottom) -> symbol top edge;
+ *      MODULE_OUT (rotation 0, pin on left) -> symbol right edge.
+ */
+export function getDefaultPortSideForGate(gate: GateInstance): PinSide {
+  const localPinSide: PinSide = gate.type === 'MODULE_IN' ? 'right' : 'left';
+  const worldPinSide = getPinWorldSide(localPinSide, gate.rotation);
+  return OPPOSITE_SIDE[worldPinSide];
+}
+
+/**
+ * Canonical canvas-position comparator for automatic module pin ordering:
+ * smallest Y first; if Y is identical, smallest X first (then gate id as stable tie-breaker).
+ */
+export function comparePortGatePosition(a: GateInstance, b: GateInstance): number {
+  if (a.y !== b.y) return a.y - b.y;
+  if (a.x !== b.x) return a.x - b.x;
+  return a.id.localeCompare(b.id);
+}
+
+/**
+ * Build automatic symbol pin definitions strictly from canvas positions (Y asc, then X asc)
+ * and terminal orientations (opposite of pin side).
+ */
+export function buildAutoSymbolPins(circuit: CircuitDocument): ModuleSymbolPin[] {
+  const portGates = circuit.gates
+    .filter((g) => g.type === 'MODULE_IN' || g.type === 'MODULE_OUT')
+    .sort(comparePortGatePosition);
+  return portGates.map((g, idx) => {
+    const dir = g.type === 'MODULE_IN' ? 'in' : 'out';
+    return {
+      portGateId: g.id,
+      name: g.label || (dir === 'in' ? 'IN' : 'OUT'),
+      dir,
+      side: getDefaultPortSideForGate(g),
+      order: idx,
+      bitWidth: g.props.bitWidth ?? 1,
+    };
+  });
+}
+
+/**
+ * Resolve effective symbol pins for a circuit:
+ * - If the user has never customized `symbolConfig` (or reset it to auto), applies the
+ *   canvas XY ordering and opposite-pin-side rule to all MODULE_IN / MODULE_OUT gates.
+ * - If `symbolConfig` has been customized by the user, preserves customized side & order for
+ *   existing port gates (pruning deleted gates), and appends newly added port gates starting
+ *   at `maxOrder + 1` using the XY ordering and opposite-pin-side rule among newly added ports only.
+ */
+export function resolveCircuitSymbolPins(circuit: CircuitDocument | undefined): ModuleSymbolPin[] {
+  if (!circuit) return [];
+  if (!circuit.symbolConfig) {
+    return buildAutoSymbolPins(circuit);
+  }
+
+  const portGateMap = new Map<string, GateInstance>();
+  for (const g of circuit.gates) {
+    if (g.type === 'MODULE_IN' || g.type === 'MODULE_OUT') {
+      portGateMap.set(g.id, g);
+    }
+  }
+
+  const savedIds = new Set<string>();
+  const resolved: ModuleSymbolPin[] = [];
+  let maxOrder = -1;
+
+  for (const sp of circuit.symbolConfig.pins) {
+    const g = portGateMap.get(sp.portGateId);
+    if (!g) continue;
+    savedIds.add(sp.portGateId);
+    const dir = g.type === 'MODULE_IN' ? 'in' : 'out';
+    if (sp.order > maxOrder) maxOrder = sp.order;
+    resolved.push({
+      portGateId: sp.portGateId,
+      name: g.label || sp.name || (dir === 'in' ? 'IN' : 'OUT'),
+      dir,
+      side: sp.side,
+      order: sp.order,
+      bitWidth: g.props.bitWidth ?? 1,
+    });
+  }
+
+  const addedPorts = circuit.gates
+    .filter((g) => (g.type === 'MODULE_IN' || g.type === 'MODULE_OUT') && !savedIds.has(g.id))
+    .sort(comparePortGatePosition);
+
+  addedPorts.forEach((g, idx) => {
+    const dir = g.type === 'MODULE_IN' ? 'in' : 'out';
+    resolved.push({
+      portGateId: g.id,
+      name: g.label || (dir === 'in' ? 'IN' : 'OUT'),
+      dir,
+      side: getDefaultPortSideForGate(g),
+      order: maxOrder + 1 + idx,
+      bitWidth: g.props.bitWidth ?? 1,
+    });
+  });
+
+  return resolved.sort((a, b) => a.order - b.order);
+}
+
+/**
+ * Compute default automatic symbol box dimensions from pin counts per side.
+ */
+export function computeAutoSymbolSize(
+  pins: { side: PinSide }[],
+  displayMode: SubcircuitDisplayMode = 'live',
+): { width: number; height: number } {
+  const leftCount = pins.filter((pt) => pt.side === 'left').length;
+  const rightCount = pins.filter((pt) => pt.side === 'right').length;
+  const topCount = pins.filter((pt) => pt.side === 'top').length;
+  const bottomCount = pins.filter((pt) => pt.side === 'bottom').length;
+  const maxV = Math.max(leftCount, rightCount, 2);
+  const maxH = Math.max(topCount, bottomCount, 2);
+  const minW = displayMode === 'box' ? 120 : 180;
+  const minH = displayMode === 'box' ? 80 : 120;
+  return {
+    width: Math.max(minW, snapToGrid(maxH * 40 + 40, GRID_SIZE)),
+    height: Math.max(minH, snapToGrid(maxV * GRID_SIZE + 40, GRID_SIZE)),
+  };
 }
 
 function getSubcircuitPins(sub: CircuitDocument | undefined): {
@@ -570,38 +692,14 @@ function getSubcircuitPins(sub: CircuitDocument | undefined): {
       bitWidth: sp.bitWidth,
     }));
   }
-  if (sub.symbolConfig && sub.symbolConfig.pins.length > 0) {
-    return sub.symbolConfig.pins.map((sp) => ({
-      id: sp.portGateId,
-      name: sp.name,
-      dir: sp.dir,
-      side: sp.side,
-      order: sp.order,
-      bitWidth: sp.bitWidth,
-    }));
-  }
-  const pins: {
-    id: string;
-    name: string;
-    dir: 'in' | 'out';
-    side: PinSide;
-    order: number;
-    bitWidth: number;
-  }[] = [];
-  for (const g of sub.gates) {
-    if (g.type === 'MODULE_IN' || g.type === 'MODULE_OUT') {
-      const dir = g.type === 'MODULE_IN' ? 'in' : 'out';
-      pins.push({
-        id: g.id,
-        name: g.label || (dir === 'in' ? 'IN' : 'OUT'),
-        dir,
-        side: g.props.portSide ?? (dir === 'in' ? 'left' : 'right'),
-        order: g.props.portOrder ?? g.y,
-        bitWidth: g.props.bitWidth ?? 1,
-      });
-    }
-  }
-  return pins.sort((a, b) => a.order - b.order);
+  return resolveCircuitSymbolPins(sub).map((sp) => ({
+    id: sp.portGateId,
+    name: sp.name,
+    dir: sp.dir,
+    side: sp.side,
+    order: sp.order,
+    bitWidth: sp.bitWidth,
+  }));
 }
 
 export function getGatePins(gate: GateInstance, project?: ProjectDocument): PinDef[] {

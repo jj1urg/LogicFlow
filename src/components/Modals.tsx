@@ -1,5 +1,22 @@
 import React, { useMemo, useState } from 'react';
-import { Copy, Download, FileCode2, FilePlus2, Trash2, Upload, X } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Download,
+  FileCode2,
+  FilePlus2,
+  GripVertical,
+  RotateCcw,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  buildAutoSymbolPins,
+  computeAutoSymbolSize,
+  resolveCircuitSymbolPins,
+} from '../core/catalog';
 import {
   exportDotGraph,
   exportJsonNetlist,
@@ -381,132 +398,373 @@ export const NetlistExportModal: React.FC<{
 
 // --- 3. Module Symbol Editor Modal ---
 
+const SYMBOL_SIDES: { side: PinSide; label: string; orderHint: string }[] = [
+  { side: 'left', label: '左 (Left)', orderHint: '上から順' },
+  { side: 'right', label: '右 (Right)', orderHint: '上から順' },
+  { side: 'top', label: '上 (Top)', orderHint: '左から順' },
+  { side: 'bottom', label: '下 (Bottom)', orderHint: '左から順' },
+];
+
+function groupPinsBySide(list: ModuleSymbolPin[]): Record<PinSide, ModuleSymbolPin[]> {
+  const groups: Record<PinSide, ModuleSymbolPin[]> = {
+    left: [],
+    right: [],
+    top: [],
+    bottom: [],
+  };
+  const sorted = [...list].sort((a, b) => a.order - b.order);
+  for (const p of sorted) {
+    groups[p.side].push({ ...p });
+  }
+  return groups;
+}
+
+function flattenSideGroups(groups: Record<PinSide, ModuleSymbolPin[]>): ModuleSymbolPin[] {
+  const result: ModuleSymbolPin[] = [];
+  let order = 0;
+  for (const { side } of SYMBOL_SIDES) {
+    for (const p of groups[side]) {
+      result.push({ ...p, side, order: order++ });
+    }
+  }
+  return result;
+}
+
 export const SymbolEditorModal: React.FC<{
   circuit: CircuitDocument;
   onClose: () => void;
   onSave: (config: ModuleSymbolConfig) => void;
-}> = ({ circuit, onClose, onSave }) => {
-  const initialPins: ModuleSymbolPin[] = useMemo(() => {
-    const portGates = circuit.gates.filter(
-      (g) => g.type === 'MODULE_IN' || g.type === 'MODULE_OUT',
-    );
-    return portGates.map((g, idx) => {
-      const existing = circuit.symbolConfig?.pins.find((p) => p.portGateId === g.id);
-      const dir = g.type === 'MODULE_IN' ? 'in' : 'out';
-      return {
-        portGateId: g.id,
-        name: existing?.name ?? g.label ?? (dir === 'in' ? `IN${idx}` : `OUT${idx}`),
-        dir,
-        side: existing?.side ?? g.props.portSide ?? (dir === 'in' ? 'left' : 'right'),
-        order: existing?.order ?? g.props.portOrder ?? idx,
-        bitWidth: g.props.bitWidth ?? 1,
+  onResetToAuto: () => void;
+}> = ({ circuit, onClose, onSave, onResetToAuto }) => {
+  const initialPins = useMemo(() => resolveCircuitSymbolPins(circuit), [circuit]);
+  const initialAutoSize = useMemo(() => computeAutoSymbolSize(initialPins, 'live'), [initialPins]);
+
+  const [width, setWidth] = useState(circuit.symbolConfig?.width ?? initialAutoSize.width);
+  const [height, setHeight] = useState(circuit.symbolConfig?.height ?? initialAutoSize.height);
+  const [groups, setGroups] = useState<Record<PinSide, ModuleSymbolPin[]>>(() =>
+    groupPinsBySide(initialPins),
+  );
+  const [isDirty, setIsDirty] = useState(false);
+  const [focusedInputId, setFocusedInputId] = useState<string | null>(null);
+  const [dragPinId, setDragPinId] = useState<string | null>(null);
+  const [dropSide, setDropSide] = useState<PinSide | null>(null);
+  const [dropRowHint, setDropRowHint] = useState<{
+    portGateId: string;
+    position: 'before' | 'after';
+  } | null>(null);
+
+  const flatPins = useMemo(() => flattenSideGroups(groups), [groups]);
+  const hasCustomConfig = Boolean(circuit.symbolConfig);
+  const canResetToAuto = hasCustomConfig || isDirty;
+
+  const updatePinName = (side: PinSide, portGateId: string, name: string) => {
+    setGroups((prev) => ({
+      ...prev,
+      [side]: prev[side].map((p) => (p.portGateId === portGateId ? { ...p, name } : p)),
+    }));
+    setIsDirty(true);
+  };
+
+  const movePinToSide = (
+    portGateId: string,
+    targetSide: PinSide,
+    targetPinId?: string,
+    position: 'before' | 'after' = 'after',
+  ) => {
+    setGroups((prev) => {
+      let moving: ModuleSymbolPin | null = null;
+      const next: Record<PinSide, ModuleSymbolPin[]> = {
+        left: [],
+        right: [],
+        top: [],
+        bottom: [],
       };
+      for (const { side } of SYMBOL_SIDES) {
+        for (const p of prev[side]) {
+          if (p.portGateId === portGateId) {
+            moving = { ...p, side: targetSide };
+          } else {
+            next[side].push(p);
+          }
+        }
+      }
+      if (!moving) return prev;
+
+      const list = next[targetSide];
+      if (targetPinId) {
+        const idx = list.findIndex((p) => p.portGateId === targetPinId);
+        if (idx >= 0) {
+          const insertIdx = position === 'before' ? idx : idx + 1;
+          list.splice(insertIdx, 0, moving);
+        } else {
+          list.push(moving);
+        }
+      } else {
+        list.push(moving);
+      }
+      return next;
     });
-  }, [circuit]);
+    setIsDirty(true);
+  };
 
-  const [width, setWidth] = useState(circuit.symbolConfig?.width ?? 180);
-  const [height, setHeight] = useState(circuit.symbolConfig?.height ?? 140);
-  const [pins, setPins] = useState<ModuleSymbolPin[]>(initialPins);
+  const stepPinOrder = (side: PinSide, portGateId: string, delta: -1 | 1) => {
+    setGroups((prev) => {
+      const list = [...prev[side]];
+      const idx = list.findIndex((p) => p.portGateId === portGateId);
+      const nextIdx = idx + delta;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return prev;
+      const [item] = list.splice(idx, 1);
+      list.splice(nextIdx, 0, item);
+      return { ...prev, [side]: list };
+    });
+    setIsDirty(true);
+  };
 
-  const updatePin = (portGateId: string, patch: Partial<ModuleSymbolPin>) => {
-    setPins((prev) => prev.map((p) => (p.portGateId === portGateId ? { ...p, ...patch } : p)));
+  const handleResetToAuto = () => {
+    const autoPins = buildAutoSymbolPins(circuit);
+    const autoSize = computeAutoSymbolSize(autoPins, 'live');
+    setGroups(groupPinsBySide(autoPins));
+    setWidth(autoSize.width);
+    setHeight(autoSize.height);
+    setIsDirty(false);
+    if (hasCustomConfig) {
+      onResetToAuto();
+    }
+  };
+
+  const clearDragState = () => {
+    setDragPinId(null);
+    setDropSide(null);
+    setDropRowHint(null);
   };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card wide" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <div className="modal-title">モジュールシンボル定義 — {circuit.name}</div>
+          <div className="modal-title-row">
+            <span className="modal-title">
+              モジュールシンボル定義 — <OverbarText text={circuit.name} />
+            </span>
+            <span className={`symbol-mode-pill ${hasCustomConfig || isDirty ? 'custom' : 'auto'}`}>
+              {hasCustomConfig || isDirty ? 'カスタム定義' : '自動定義（XY座標・向きに連動）'}
+            </span>
+          </div>
           <button className="icon-btn" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
         <div className="modal-body">
           <p className="muted-text">
-            この回路を別回路からモジュールとして呼び出すときのサイズ、端子名、各端子の配置方向(左/右/上/下)と並び順を定義できます。
+            端子をつかんで同じグループ内で並び替えたり、別の配置辺グループ（左／右／上／下）へドロップして配置を変更できます。未変更時はキャンバス上の
+            IN/OUT 座標（Y→X昇順）と端子向きから自動定義されます。
           </p>
           <div className="symbol-editor-grid">
-            <div>
-              <div className="field-row">
-                <label>シンボル幅 (px)</label>
-                <input
-                  type="number"
-                  step={20}
-                  min={100}
-                  max={480}
-                  value={width}
-                  onChange={(e) => setWidth(Math.max(100, Number(e.target.value) || 160))}
-                />
-              </div>
-              <div className="field-row">
-                <label>シンボル高さ (px)</label>
-                <input
-                  type="number"
-                  step={20}
-                  min={80}
-                  max={400}
-                  value={height}
-                  onChange={(e) => setHeight(Math.max(80, Number(e.target.value) || 120))}
-                />
+            <div className="symbol-editor-controls">
+              <div className="symbol-size-row">
+                <div className="field-row">
+                  <label>シンボル幅 (px)</label>
+                  <input
+                    type="number"
+                    step={20}
+                    min={100}
+                    max={480}
+                    value={width}
+                    onChange={(e) => {
+                      setWidth(Math.max(100, Number(e.target.value) || 160));
+                      setIsDirty(true);
+                    }}
+                  />
+                </div>
+                <div className="field-row">
+                  <label>シンボル高さ (px)</label>
+                  <input
+                    type="number"
+                    step={20}
+                    min={80}
+                    max={400}
+                    value={height}
+                    onChange={(e) => {
+                      setHeight(Math.max(80, Number(e.target.value) || 120));
+                      setIsDirty(true);
+                    }}
+                  />
+                </div>
               </div>
 
-              {pins.length === 0 ? (
+              {flatPins.length === 0 ? (
                 <div className="warn-banner">
                   この回路にはまだ「モジュール入力 (IN)」または「モジュール出力
                   (OUT)」が配置されていません。
                 </div>
               ) : (
-                <table className="pin-table">
-                  <thead>
-                    <tr>
-                      <th>種別</th>
-                      <th>端子名</th>
-                      <th>幅</th>
-                      <th>配置辺</th>
-                      <th>順序</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {pins.map((p) => (
-                      <tr key={p.portGateId}>
-                        <td>
-                          <span className={`dir-tag ${p.dir}`}>{p.dir.toUpperCase()}</span>
-                        </td>
-                        <td>
-                          <input
-                            value={p.name}
-                            onChange={(e) => updatePin(p.portGateId, { name: e.target.value })}
-                            placeholder="例: ~{RST}"
-                          />
-                        </td>
-                        <td>{p.bitWidth}b</td>
-                        <td>
-                          <select
-                            value={p.side}
-                            onChange={(e) =>
-                              updatePin(p.portGateId, { side: e.target.value as PinSide })
-                            }
-                          >
-                            <option value="left">左 (Left)</option>
-                            <option value="right">右 (Right)</option>
-                            <option value="top">上 (Top)</option>
-                            <option value="bottom">下 (Bottom)</option>
-                          </select>
-                        </td>
-                        <td>
-                          <input
-                            type="number"
-                            style={{ width: 52 }}
-                            value={p.order}
-                            onChange={(e) =>
-                              updatePin(p.portGateId, { order: Number(e.target.value) || 0 })
-                            }
-                          />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <div className="symbol-side-groups">
+                  {SYMBOL_SIDES.map(({ side, label, orderHint }) => {
+                    const list = groups[side];
+                    const isGroupDrop = dropSide === side;
+                    return (
+                      <div
+                        key={side}
+                        className={`symbol-side-group ${isGroupDrop ? 'drop-target' : ''}`}
+                        onDragOver={(e) => {
+                          if (!dragPinId) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (dropSide !== side) setDropSide(side);
+                        }}
+                        onDragLeave={(e) => {
+                          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                            if (dropSide === side) setDropSide(null);
+                            setDropRowHint((prev) =>
+                              prev && list.some((p) => p.portGateId === prev.portGateId)
+                                ? null
+                                : prev,
+                            );
+                          }
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const fromId =
+                            e.dataTransfer.getData('application/logicflow-symbol-pin') || dragPinId;
+                          if (fromId) {
+                            movePinToSide(fromId, side);
+                          }
+                          clearDragState();
+                        }}
+                      >
+                        <div className="symbol-side-group-hdr">
+                          <span className="symbol-side-title">{label}</span>
+                          <span className="symbol-side-meta">
+                            {list.length}本 · {orderHint}
+                          </span>
+                        </div>
+
+                        {list.length === 0 ? (
+                          <div className="symbol-side-empty">ここに端子をドラッグ＆ドロップ</div>
+                        ) : (
+                          <div className="symbol-pin-list">
+                            {list.map((p, idx) => {
+                              const isDragging = dragPinId === p.portGateId;
+                              const isBefore =
+                                dropRowHint?.portGateId === p.portGateId &&
+                                dropRowHint.position === 'before';
+                              const isAfter =
+                                dropRowHint?.portGateId === p.portGateId &&
+                                dropRowHint.position === 'after';
+                              return (
+                                <div
+                                  key={p.portGateId}
+                                  className={`symbol-pin-row ${isDragging ? 'dragging-pin' : ''} ${isBefore ? 'drop-before' : ''} ${isAfter ? 'drop-after' : ''}`}
+                                  draggable={focusedInputId !== p.portGateId}
+                                  onDragStart={(e) => {
+                                    const tag = (e.target as HTMLElement).tagName;
+                                    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'BUTTON') {
+                                      e.preventDefault();
+                                      return;
+                                    }
+                                    e.dataTransfer.setData(
+                                      'application/logicflow-symbol-pin',
+                                      p.portGateId,
+                                    );
+                                    e.dataTransfer.effectAllowed = 'move';
+                                    setDragPinId(p.portGateId);
+                                  }}
+                                  onDragOver={(e) => {
+                                    if (!dragPinId || dragPinId === p.portGateId) return;
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    e.dataTransfer.dropEffect = 'move';
+                                    const rect = e.currentTarget.getBoundingClientRect();
+                                    const position: 'before' | 'after' =
+                                      e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                                    if (dropSide !== side) setDropSide(side);
+                                    setDropRowHint((prev) =>
+                                      prev &&
+                                      prev.portGateId === p.portGateId &&
+                                      prev.position === position
+                                        ? prev
+                                        : { portGateId: p.portGateId, position },
+                                    );
+                                  }}
+                                  onDrop={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    const fromId =
+                                      e.dataTransfer.getData('application/logicflow-symbol-pin') ||
+                                      dragPinId;
+                                    if (fromId && fromId !== p.portGateId) {
+                                      const rect = e.currentTarget.getBoundingClientRect();
+                                      const position: 'before' | 'after' =
+                                        e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                                      movePinToSide(fromId, side, p.portGateId, position);
+                                    }
+                                    clearDragState();
+                                  }}
+                                  onDragEnd={clearDragState}
+                                >
+                                  <span
+                                    className="symbol-pin-grip"
+                                    title="ドラッグして並び替え・別グループへ移動"
+                                  >
+                                    <GripVertical size={13} />
+                                  </span>
+                                  <span className={`dir-tag ${p.dir}`}>{p.dir.toUpperCase()}</span>
+                                  <input
+                                    className="symbol-pin-name-input"
+                                    value={p.name}
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                    onFocus={() => setFocusedInputId(p.portGateId)}
+                                    onBlur={() => setFocusedInputId(null)}
+                                    onChange={(e) =>
+                                      updatePinName(side, p.portGateId, e.target.value)
+                                    }
+                                    placeholder="例: ~{RST}"
+                                  />
+                                  <span className="symbol-pin-bw">{p.bitWidth}b</span>
+                                  <select
+                                    className="symbol-pin-side-select"
+                                    value={side}
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                    onChange={(e) =>
+                                      movePinToSide(p.portGateId, e.target.value as PinSide)
+                                    }
+                                    title="配置辺を変更"
+                                    aria-label={`${p.name} の配置辺`}
+                                  >
+                                    <option value="left">左</option>
+                                    <option value="right">右</option>
+                                    <option value="top">上</option>
+                                    <option value="bottom">下</option>
+                                  </select>
+                                  <div className="symbol-pin-step-btns">
+                                    <button
+                                      type="button"
+                                      className="palette-act-btn"
+                                      disabled={idx === 0}
+                                      onClick={() => stepPinOrder(side, p.portGateId, -1)}
+                                      title="1つ前へ移動"
+                                    >
+                                      <ChevronUp size={12} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="palette-act-btn"
+                                      disabled={idx === list.length - 1}
+                                      onClick={() => stepPinOrder(side, p.portGateId, 1)}
+                                      title="1つ後ろへ移動"
+                                    >
+                                      <ChevronDown size={12} />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
 
@@ -535,9 +793,7 @@ export const SymbolEditorModal: React.FC<{
                   <SvgOverbarSpans text={circuit.name} />
                 </text>
                 {(['left', 'right', 'top', 'bottom'] as PinSide[]).map((side) => {
-                  const list = pins
-                    .filter((p) => p.side === side)
-                    .sort((a, b) => a.order - b.order);
+                  const list = groups[side];
                   const bw = Math.min(100, width / 2);
                   const bh = Math.min(80, height / 2);
                   return list.map((p, i) => {
@@ -572,19 +828,34 @@ export const SymbolEditorModal: React.FC<{
             </div>
           </div>
         </div>
-        <div className="modal-footer">
-          <button className="pill-btn" onClick={onClose}>
-            キャンセル
-          </button>
-          <button
-            className="pill-btn active-green"
-            onClick={() => {
-              onSave({ width, height, pins });
-              onClose();
-            }}
-          >
-            シンボル設定を保存
-          </button>
+        <div className="modal-footer symbol-modal-footer">
+          <div className="symbol-footer-left">
+            {canResetToAuto && (
+              <button
+                type="button"
+                className="pill-btn"
+                onClick={handleResetToAuto}
+                title="カスタム設定を解除し、キャンバス座標（Y→X昇順）と端子向きによる自動定義へ戻します"
+              >
+                <RotateCcw size={13} />
+                <span>自動定義に戻す</span>
+              </button>
+            )}
+          </div>
+          <div className="symbol-footer-right">
+            <button className="pill-btn" onClick={onClose}>
+              キャンセル
+            </button>
+            <button
+              className="pill-btn active-green"
+              onClick={() => {
+                onSave({ width, height, pins: flatPins });
+                onClose();
+              }}
+            >
+              シンボル設定を保存
+            </button>
+          </div>
         </div>
       </div>
     </div>

@@ -3866,8 +3866,13 @@ export function importVerilogFilesToCircuits(
   }
 
   // Create placeholder shells for all defined modules so port order works regardless of module definition order
+  const parsedPortNamesById = new Map<string, string[]>();
   for (const pm of parsed) {
     const cid = nameToId.get(pm.name)!;
+    parsedPortNamesById.set(
+      cid,
+      pm.ports.map((p) => p.name),
+    );
     const portGates: GateInstance[] = [];
     let inOrder = 0;
     let outOrder = 0;
@@ -3877,7 +3882,7 @@ export function importVerilogFilesToCircuits(
           id: uid('in'),
           type: 'MODULE_IN',
           x: 0,
-          y: 0,
+          y: inOrder * 60,
           rotation: 0,
           label: port.name,
           props: { bitWidth: port.bitWidth, value: '0', portSide: 'left', portOrder: inOrder++ },
@@ -3886,8 +3891,8 @@ export function importVerilogFilesToCircuits(
         portGates.push({
           id: uid('out'),
           type: 'MODULE_OUT',
-          x: 0,
-          y: 0,
+          x: 400,
+          y: outOrder * 60,
           rotation: 0,
           label: port.name,
           props: { bitWidth: port.bitWidth, portSide: 'right', portOrder: outOrder++ },
@@ -4131,8 +4136,14 @@ export function importVerilogFilesToCircuits(
       gates.push(gate);
 
       const pins = getGatePins(gate, tempProject);
+      const declaredPorts = parsedPortNamesById.get(targetId);
       inst.conns.forEach((conn, cIdx) => {
-        const pin = conn.portName ? pins.find((p) => p.name === conn.portName) : pins[cIdx];
+        const declaredPortName = declaredPorts?.[cIdx];
+        const pin = conn.portName
+          ? pins.find((p) => p.name === conn.portName)
+          : declaredPortName
+            ? pins.find((p) => p.name === declaredPortName)
+            : pins[cIdx];
         if (!pin) {
           const msg = conn.portName
             ? `[${pm.name}] インスタンス "${inst.instName}" (${inst.moduleName}) に存在しないポート ".${conn.portName}" が指定されています`

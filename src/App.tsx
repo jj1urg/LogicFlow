@@ -1029,6 +1029,7 @@ export const App: React.FC = () => {
           circuit={activeCircuit}
           onClose={() => setShowSymbolModal(false)}
           onSave={(cfg) => store.updateSymbolConfig(activeCircuit.id, cfg)}
+          onResetToAuto={() => store.resetSymbolConfig(activeCircuit.id)}
         />
       )}
 

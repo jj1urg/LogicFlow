@@ -11,7 +11,7 @@ import {
   Viewport,
 } from '../canvas/hitTest';
 import { renderCanvas } from '../canvas/renderer';
-import { getGateBounds } from '../core/catalog';
+import { getGateBounds, resolveCircuitSymbolPins } from '../core/catalog';
 import { resolveLiveSubcircuitPath } from '../core/debug';
 import { BIT_X, dominantState, formatValue, SIGNAL_COLORS, X_CAUSE_COLORS } from '../core/logic4';
 import { CircuitDocument, ProjectDocument, SimulationSnapshot } from '../core/types';
@@ -645,11 +645,14 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
     }
   };
 
+  const resolvedOrder = new Map(
+    resolveCircuitSymbolPins(circuit).map((sp, idx) => [sp.portGateId, idx]),
+  );
   const portGates = circuit.gates
     .filter((g) => g.type === 'MODULE_IN' || g.type === 'MODULE_OUT')
     .sort((a, b) => {
       if (a.type !== b.type) return a.type === 'MODULE_IN' ? -1 : 1;
-      return (a.props.portOrder ?? 999) - (b.props.portOrder ?? 999);
+      return (resolvedOrder.get(a.id) ?? 999) - (resolvedOrder.get(b.id) ?? 999);
     });
 
   return (

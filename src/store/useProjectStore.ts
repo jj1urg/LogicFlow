@@ -527,6 +527,24 @@ export function useProjectStore() {
     [mutateProject, showToast],
   );
 
+  const resetSymbolConfig = useCallback(
+    (circuitId: string) => {
+      mutateProject((d) => {
+        const c = d.circuits[circuitId];
+        if (!c) return;
+        delete c.symbolConfig;
+        for (const g of c.gates) {
+          if (g.type === 'MODULE_IN' || g.type === 'MODULE_OUT') {
+            delete g.props.portSide;
+            delete g.props.portOrder;
+          }
+        }
+      });
+      showToast('モジュールシンボルを自動定義に戻しました');
+    },
+    [mutateProject, showToast],
+  );
+
   // --- Gate Actions ---
 
   const addGate = useCallback(
@@ -1446,6 +1464,7 @@ export function useProjectStore() {
     closeCircuitTab,
     reorderCircuitTabs,
     updateSymbolConfig,
+    resetSymbolConfig,
     addGate,
     moveGates,
     updateGate,

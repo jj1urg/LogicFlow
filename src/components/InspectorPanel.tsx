@@ -15,7 +15,11 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
-import { GATE_CATALOG, getCompatibleReplacementTypes } from '../core/catalog';
+import {
+  GATE_CATALOG,
+  getCompatibleReplacementTypes,
+  resolveCircuitSymbolPins,
+} from '../core/catalog';
 import { formatWatchValue, sampleWatchedSignals, WatchRadix, WatchTarget } from '../core/debug';
 import { OverbarText } from './OverbarText';
 import {
@@ -169,6 +173,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         ) : selectedGate ? (
           <GateInspector
             gate={selectedGate}
+            circuit={circuit}
             project={project}
             editLocked={editLocked}
             onUpdate={(patch, propsPatch) => onUpdateGate(selectedGate.id, patch, propsPatch)}
@@ -177,6 +182,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             onOpenLivePopup={() => onOpenLiveSubcircuitPopup(selectedGate.id)}
             onOpenHdlSource={onOpenHdlSource}
             onOpenMemoryEditor={() => onOpenMemoryEditor(selectedGate.id)}
+            onOpenSymbolEditor={onOpenSymbolEditor}
           />
         ) : selectedWire ? (
           <WireInspector
@@ -300,6 +306,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
 const GateInspector: React.FC<{
   gate: GateInstance;
+  circuit: CircuitDocument;
   project: ProjectDocument;
   editLocked: boolean;
   onUpdate: (patch: Partial<GateInstance>, propsPatch?: Partial<GateProps>) => void;
@@ -308,8 +315,10 @@ const GateInspector: React.FC<{
   onOpenLivePopup: () => void;
   onOpenHdlSource: (circuitId: string) => void;
   onOpenMemoryEditor: () => void;
+  onOpenSymbolEditor: () => void;
 }> = ({
   gate,
+  circuit,
   project,
   editLocked,
   onUpdate,
@@ -318,6 +327,7 @@ const GateInspector: React.FC<{
   onOpenLivePopup,
   onOpenHdlSource,
   onOpenMemoryEditor,
+  onOpenSymbolEditor,
 }) => {
   const entry = GATE_CATALOG[gate.type];
   const p = gate.props;
@@ -533,20 +543,33 @@ const GateInspector: React.FC<{
           </div>
         )}
 
-        {(gate.type === 'MODULE_IN' || gate.type === 'MODULE_OUT') && (
-          <div className="field-row">
-            <label>モジュール端子方向</label>
-            <select
-              value={p.portSide ?? (gate.type === 'MODULE_IN' ? 'left' : 'right')}
-              onChange={(e) => onUpdate({}, { portSide: e.target.value as PinSide })}
-            >
-              <option value="left">左 (Left)</option>
-              <option value="right">右 (Right)</option>
-              <option value="top">上 (Top)</option>
-              <option value="bottom">下 (Bottom)</option>
-            </select>
-          </div>
-        )}
+        {(gate.type === 'MODULE_IN' || gate.type === 'MODULE_OUT') &&
+          (() => {
+            const sideLabels: Record<PinSide, string> = {
+              left: '左 (Left)',
+              right: '右 (Right)',
+              top: '上 (Top)',
+              bottom: '下 (Bottom)',
+            };
+            const resolved = resolveCircuitSymbolPins(circuit).find(
+              (sp) => sp.portGateId === gate.id,
+            );
+            const sideText = resolved ? sideLabels[resolved.side] : '自動';
+            const modeText = circuit.symbolConfig ? 'カスタム設定' : '自動（回転に連動）';
+            return (
+              <>
+                <div className="field-row">
+                  <label>シンボル配置辺</label>
+                  <span className="muted-text" style={{ margin: 0 }}>
+                    <strong>{sideText}</strong>（{modeText}）
+                  </span>
+                </div>
+                <button className="prop-btn" onClick={onOpenSymbolEditor}>
+                  <Sliders size={13} /> シンボル定義で端子配置を編集
+                </button>
+              </>
+            );
+          })()}
 
         {gate.type === 'ADDER' && (
           <div className="field-row">
