@@ -6,6 +6,14 @@
 
 ---
 
+## 2026-11-30 — v0.19-r7.0 スマホ慣性パン移動中のキャンバス描画振動（二重rAF・React state巻き戻し競合）を修正
+
+### 実施内容
+
+- **慣性スクロール中に移動ベクトル方向へ振動していた描画バグを根本修正** (`src/components/CircuitCanvas.tsx`):
+  - 慣性 `requestAnimationFrame` ループ内からさらに `scheduleVpUpdate`（別 rAF）経由で `setVp` を呼んでいたこと、および React レンダー時に `vpStateRef.current = vp` が古い state 値で上書きされていたことにより、描画ビューポートが 1 フレーム前と最新位置の間で往復振動する競合が起きていました。
+  - `vpStateRef` を唯一の真実（Single Source of Truth）へ整理し、慣性移動中は各 VSync フレームで `vpStateRef` を直接更新して `drawCanvasNow()` で即座に描画、停止・キャンセル時にのみ `setVp()` で React 状態を同期する構成へ変更しました（タブ切替・フィット・ズームボタンも `setVpSynced` で一元同期）。
+
 ## 2026-11-30 — v0.19-r6.0 スマートフォン1本指パン移動への慣性減速スクロール対応
 
 ### 実施内容

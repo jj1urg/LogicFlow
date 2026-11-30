@@ -234,30 +234,48 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     moved: false,
   });
 
-  // Sync ref for external access (e.g. quick-add gate at viewport center) & rAF-coalesced pan/zoom
+  // Authoritative viewport ref (single source of truth; never clobbered by stale React renders)
   const vpStateRef = useRef<Viewport>(vp);
-  vpStateRef.current = vp;
   const vpRafRef = useRef<number | null>(null);
   const pendingVpRef = useRef<Viewport | null>(null);
   const stopInertiaRef = useRef<() => void>(() => {});
 
-  const scheduleVpUpdate = useCallback((updater: (prev: Viewport) => Viewport) => {
-    const base = pendingVpRef.current ?? vpStateRef.current;
-    const next = updater(base);
-    pendingVpRef.current = next;
-    vpStateRef.current = next;
-    if (vpRafRef.current === null) {
-      vpRafRef.current = window.requestAnimationFrame(() => {
+  const setVpSynced = useCallback(
+    (nextOrFn: Viewport | ((prev: Viewport) => Viewport)) => {
+      stopInertiaRef.current();
+      if (vpRafRef.current !== null) {
+        window.cancelAnimationFrame(vpRafRef.current);
         vpRafRef.current = null;
-        const target = pendingVpRef.current;
-        pendingVpRef.current = null;
-        if (target) setVp(target);
-      });
-    }
-  }, []);
+      }
+      pendingVpRef.current = null;
+      const next = typeof nextOrFn === 'function' ? nextOrFn(vpStateRef.current) : nextOrFn;
+      vpStateRef.current = next;
+      viewportRef.current = next;
+      setVp(next);
+    },
+    [viewportRef],
+  );
+
+  const scheduleVpUpdate = useCallback(
+    (updater: (prev: Viewport) => Viewport) => {
+      const base = pendingVpRef.current ?? vpStateRef.current;
+      const next = updater(base);
+      pendingVpRef.current = next;
+      vpStateRef.current = next;
+      viewportRef.current = next;
+      if (vpRafRef.current === null) {
+        vpRafRef.current = window.requestAnimationFrame(() => {
+          vpRafRef.current = null;
+          pendingVpRef.current = null;
+          setVp(vpStateRef.current);
+        });
+      }
+    },
+    [viewportRef],
+  );
 
   useEffect(() => {
-    viewportRef.current = vp;
+    viewportRef.current = vpStateRef.current;
   }, [vp, viewportRef]);
 
   useEffect(() => {
@@ -271,7 +289,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     if (!el) return;
     const rect = el.getBoundingClientRect();
     if (circuit.gates.length === 0) {
-      setVp({ x: rect.width * 0.15, y: rect.height * 0.15, zoom: 1 });
+      setVpSynced({ x: rect.width * 0.15, y: rect.height * 0.15, zoom: 1 });
       return;
     }
     let minX = Infinity;
@@ -291,12 +309,12 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     const zoom = Math.max(0.35, Math.min(1.5, Math.min(rect.width / cw, rect.height / ch)));
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
-    setVp({
+    setVpSynced({
       x: rect.width / 2 - cx * zoom,
       y: rect.height / 2 - cy * zoom,
       zoom,
     });
-  }, [circuit.gates, project]);
+  }, [circuit.gates, project, setVpSynced]);
 
   // Preserve per-circuit tab zoom/pan in session memory; auto-fit only on first visit or explicit Fit (F)
   const savedViewportsRef = useRef<Map<string, Viewport>>(new Map());
@@ -315,18 +333,19 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
   // Restore saved viewport on tab switch, or fit once on first visit to a tab
   useEffect(() => {
     if (lastCircuitIdRef.current !== circuit.id) {
+      stopInertiaRef.current();
       if (lastCircuitIdRef.current) {
-        savedViewportsRef.current.set(lastCircuitIdRef.current, viewportRef.current);
+        savedViewportsRef.current.set(lastCircuitIdRef.current, vpStateRef.current);
       }
       lastCircuitIdRef.current = circuit.id;
       const saved = savedViewportsRef.current.get(circuit.id);
       if (saved) {
-        setVp(saved);
+        setVpSynced(saved);
       } else {
         zoomToFitRef.current();
       }
     }
-  }, [circuit.id, viewportRef]);
+  }, [circuit.id, setVpSynced]);
 
   // Only run zoomToFit when fitTrigger actually increments (never on unrelated gate/project updates!)
   useEffect(() => {
@@ -417,7 +436,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     replaceTarget,
   });
   renderParamsRef.current = {
-    vp,
+    vp: vpStateRef.current,
     circuit,
     project,
     snapshot,
@@ -1192,18 +1211,28 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
       }
     };
 
-    // Smooth exponential-decay inertia animation for 1-finger touch pan
+    // Smooth exponential-decay inertia animation for 1-finger touch pan.
+    // Draws directly on each rAF from authoritative `vpStateRef` (avoiding double-rAF / stale React vp oscillation).
     let inertiaRaf: number | null = null;
-    const stopInertia = () => {
+    const stopInertia = (syncState = true) => {
       if (inertiaRaf !== null) {
         window.cancelAnimationFrame(inertiaRaf);
         inertiaRaf = null;
+        if (syncState) {
+          setVp(vpStateRef.current);
+        }
       }
     };
-    stopInertiaRef.current = stopInertia;
+    stopInertiaRef.current = () => stopInertia(true);
 
     const startInertia = (initVx: number, initVy: number) => {
-      stopInertia();
+      stopInertia(false);
+      if (vpRafRef.current !== null) {
+        window.cancelAnimationFrame(vpRafRef.current);
+        vpRafRef.current = null;
+      }
+      pendingVpRef.current = null;
+
       let vx = initVx;
       let vy = initVy;
       let lastTs = performance.now();
@@ -1214,22 +1243,25 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
         vx = step.vx;
         vy = step.vy;
         if (Math.abs(step.dx) > 0.01 || Math.abs(step.dy) > 0.01) {
-          scheduleVpUpdate((prev) => ({
-            ...prev,
+          const prev = vpStateRef.current;
+          const next: Viewport = {
+            zoom: prev.zoom,
             x: prev.x + step.dx,
             y: prev.y + step.dy,
-          }));
+          };
+          vpStateRef.current = next;
+          viewportRef.current = next;
+          renderParamsRef.current.vp = next;
+          drawCanvasNow();
           updateCoordsDisplay(
-            screenToWorld(
-              { x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 },
-              vpStateRef.current,
-            ),
+            screenToWorld({ x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 }, next),
           );
         }
         if (step.active) {
           inertiaRaf = window.requestAnimationFrame(tick);
         } else {
           inertiaRaf = null;
+          setVp(vpStateRef.current);
         }
       };
       inertiaRaf = window.requestAnimationFrame(tick);
@@ -1873,7 +1905,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     canvas.addEventListener('touchcancel', onTouchCancel);
 
     return () => {
-      stopInertia();
+      stopInertia(false);
       stopInertiaRef.current = () => {};
       cancelSingleTouch();
       canvas.removeEventListener('wheel', onWheel);
@@ -1884,7 +1916,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
       canvas.removeEventListener('touchend', onTouchEnd);
       canvas.removeEventListener('touchcancel', onTouchCancel);
     };
-  }, [scheduleVpUpdate]);
+  }, [scheduleVpUpdate, drawCanvasNow, viewportRef, updateCoordsDisplay]);
 
   const handleDragOver = (e: React.DragEvent) => {
     if (editLocked) return;
@@ -2062,7 +2094,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
         <div className="zoom-controls">
           <button
             className="icon-btn"
-            onClick={() => setVp((v) => ({ ...v, zoom: Math.max(0.25, v.zoom / 1.2) }))}
+            onClick={() => setVpSynced((v) => ({ ...v, zoom: Math.max(0.25, v.zoom / 1.2) }))}
             title="縮小"
           >
             <ZoomOut size={14} />
@@ -2070,7 +2102,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
           <span className="zoom-pct">{Math.round(vp.zoom * 100)}%</span>
           <button
             className="icon-btn"
-            onClick={() => setVp((v) => ({ ...v, zoom: Math.min(3.5, v.zoom * 1.2) }))}
+            onClick={() => setVpSynced((v) => ({ ...v, zoom: Math.min(3.5, v.zoom * 1.2) }))}
             title="拡大"
           >
             <ZoomIn size={14} />
