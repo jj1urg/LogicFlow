@@ -189,12 +189,14 @@ export function toHexString(val: LogicValue): string {
     let v = 0;
     for (let k = 0; k < 4; k++) {
       const idx = n * 4 + k;
-      const b = idx < val.width ? val.bits[idx] : BIT_0;
-      if (b !== BIT_Z) allZ = false;
-      if (b === BIT_X || b === BIT_Z) {
-        hasUnknown = true;
-      } else if (b === BIT_1) {
-        v |= 1 << k;
+      if (idx < val.width) {
+        const b = val.bits[idx];
+        if (b !== BIT_Z) allZ = false;
+        if (b === BIT_X || b === BIT_Z) {
+          hasUnknown = true;
+        } else if (b === BIT_1) {
+          v |= 1 << k;
+        }
       }
     }
     if (allZ) out += 'Z';
@@ -207,21 +209,106 @@ export function toHexString(val: LogicValue): string {
 export function formatValue(
   val: LogicValue,
   radix: 'hex' | 'dec' | 'signed' | 'bin' = 'hex',
+  fracBits = 0,
+  maxDecPlaces = 6,
 ): string {
-  if (val.width === 1) return SIGNAL_LABELS[val.bits[0]];
-  if (radix === 'bin') return toBinString(val);
-  if (radix === 'hex') return '0x' + toHexString(val);
-  const u = toUnsignedInt(val);
-  if (u === null) {
-    return dominantState(val) === BIT_Z ? 'Z' : 'X';
+  const f = Math.max(0, Math.min(val.width, Math.round(fracBits)));
+
+  if (f === 0) {
+    if (val.width === 1) return SIGNAL_LABELS[val.bits[0]];
+    if (radix === 'bin') return toBinString(val);
+    if (radix === 'hex') return '0x' + toHexString(val);
+    const u = toUnsignedInt(val);
+    if (u === null) {
+      return dominantState(val) === BIT_Z ? 'Z' : 'X';
+    }
+    if (radix === 'signed') {
+      const signBit = val.bits[val.width - 1];
+      if (signBit === BIT_1) {
+        return String(u - Math.pow(2, val.width));
+      }
+    }
+    return String(u);
   }
-  if (radix === 'signed') {
-    const signBit = val.bits[val.width - 1];
-    if (signBit === BIT_1) {
-      return String(u - Math.pow(2, val.width));
+
+  // --- Fixed-point formatting (f > 0 fractional bits) ---
+  if (radix === 'bin') {
+    const bin = toBinString(val);
+    const intLen = val.width - f;
+    const intPart = intLen > 0 ? bin.slice(0, intLen) : '0';
+    const fracPart = bin.slice(intLen);
+    return `${intPart}.${fracPart}`;
+  }
+
+  if (radix === 'hex') {
+    const intBits = val.bits.slice(f);
+    const intHex =
+      intBits.length > 0
+        ? toHexString({ width: intBits.length, bits: intBits })
+        : val.bits.every((b) => b === BIT_Z)
+          ? 'Z'
+          : val.bits.every((b) => b === BIT_X)
+            ? 'X'
+            : '0';
+
+    // Group fractional bits left-to-right from the binary point (LSB zero-padded to 4-bit nibbles)
+    const fracNibbles = Math.ceil(f / 4);
+    let fracHex = '';
+    for (let n = 0; n < fracNibbles; n++) {
+      let allZ = true;
+      let hasUnknown = false;
+      let v = 0;
+      for (let k = 0; k < 4; k++) {
+        const idx = f - 1 - (n * 4 + k);
+        if (idx >= 0) {
+          const b = val.bits[idx];
+          if (b !== BIT_Z) allZ = false;
+          if (b === BIT_X || b === BIT_Z) {
+            hasUnknown = true;
+          } else if (b === BIT_1) {
+            v |= 1 << (3 - k);
+          }
+        }
+      }
+      if (allZ) fracHex += 'Z';
+      else if (hasUnknown) fracHex += 'X';
+      else fracHex += v.toString(16).toUpperCase();
+    }
+    return `0x${intHex}.${fracHex}`;
+  }
+
+  // Exact BigInt fixed-point decimal ('dec' / 'signed'):
+  // Binary fractions rem / 2^f always terminate in decimal (rem * 5^f / 10^f), capped cleanly to maxDecPlaces.
+  for (let i = 0; i < val.width; i++) {
+    const b = val.bits[i];
+    if (b !== BIT_0 && b !== BIT_1) {
+      return dominantState(val) === BIT_Z ? 'Z' : 'X';
     }
   }
-  return String(u);
+  let u = 0n;
+  for (let i = 0; i < val.width; i++) {
+    if (val.bits[i] === BIT_1) u |= 1n << BigInt(i);
+  }
+  let signedVal = u;
+  if (radix === 'signed' && val.bits[val.width - 1] === BIT_1) {
+    signedVal = u - (1n << BigInt(val.width));
+  }
+  const neg = signedVal < 0n;
+  const absVal = neg ? -signedVal : signedVal;
+  let intPart = absVal >> BigInt(f);
+  const mask = (1n << BigInt(f)) - 1n;
+  const rem = absVal & mask;
+  const decPlaces = Math.min(f, Math.max(1, maxDecPlaces));
+  const scale = 10n ** BigInt(decPlaces);
+  const denom = 1n << BigInt(f);
+  let rounded = (rem * scale + (denom >> 1n)) / denom;
+  if (rounded >= scale) {
+    intPart += 1n;
+    rounded -= scale;
+  }
+  const fracStr = rounded.toString().padStart(decPlaces, '0').replace(/0+$/, '');
+  const sign = neg && (intPart > 0n || fracStr !== '') ? '-' : '';
+  return fracStr ? `${sign}${intPart.toString()}.${fracStr}` : `${sign}${intPart.toString()}`;
 }
 
 // --- Primitive 4-State Bit Operations (IEEE 1364 compliant) ---

@@ -13,6 +13,7 @@ import {
   bitXor,
   dominantState,
   fitValueWidth,
+  formatValue,
   fromInt,
   fromLiteral,
   LogicValue,
@@ -1237,5 +1238,34 @@ describe('Sequential, Memory, Tunnels & Oscillation Handling', () => {
     expect(toBinString(snapZ.wireValues['w_to'])).toBe('ZZZZ');
     expect(dominantState(snapZ.wireValues['w_to'])).toBe(BIT_Z);
     expect(toBinString(snapZ.pinDrivenValues!['tri:out'])).toBe('Z');
+  });
+
+  it('formats fixed-point values accurately across DEC, SIGNED, HEX (including non-multiple-of-4 fracBits), and BIN', () => {
+    // 1. Unsigned & signed decimal fixed-point (Q4.4, Q1.7, Q0.16)
+    expect(formatValue(fromLiteral('0b00011000', 8), 'dec', 4)).toBe('1.5');
+    expect(formatValue(fromLiteral('0b00100000', 8), 'dec', 4)).toBe('2');
+    expect(formatValue(fromLiteral('0b11111100', 8), 'signed', 4)).toBe('-0.25');
+    expect(formatValue(fromLiteral('0b10000000', 8), 'signed', 7)).toBe('-1');
+    expect(formatValue(fromLiteral('0b01111111', 8), 'signed', 7, 7)).toBe('0.9921875');
+    // Rounding cap (maxDecPlaces=6) & carry into integer part
+    expect(formatValue(fromInt(1, 16), 'dec', 16, 6)).toBe('0.000015');
+    expect(formatValue(fromInt(0xffffff, 24), 'dec', 24, 6)).toBe('1');
+    // 4-state X/Z handling in decimal fixed-point
+    expect(formatValue(makeUniform(BIT_Z, 8), 'dec', 4)).toBe('Z');
+    expect(formatValue(fromLiteral('0b0001x000', 8), 'signed', 4)).toBe('X');
+
+    // 2. Binary fixed-point (exact dot placement including 4-state bits)
+    expect(formatValue(fromLiteral('0b10110100', 8), 'bin', 4)).toBe('1011.0100');
+    expect(formatValue(fromLiteral('0b1010', 4), 'bin', 4)).toBe('0.1010');
+    expect(formatValue(fromLiteral('0b10x101z0', 8), 'bin', 4)).toBe('10X1.01Z0');
+
+    // 3. Hex fixed-point (exact left-to-right LSB-zero-padded fractional nibbles for ANY fracBits!)
+    expect(formatValue(fromLiteral('0b00101100', 8), 'hex', 2)).toBe('0x0B.0'); // 11.0
+    expect(formatValue(fromLiteral('0b00000001', 8), 'hex', 1)).toBe('0x00.8'); // 0.5 = 8/16
+    expect(formatValue(fromLiteral('0b00000101', 8), 'hex', 3)).toBe('0x00.A'); // 0.625 = 10/16
+    expect(formatValue(fromLiteral('0b00010101', 8), 'hex', 5)).toBe('0x0.A8'); // 21/32 = 0x0.A8
+    expect(formatValue(fromLiteral('0b1000', 4), 'hex', 4)).toBe('0x0.8'); // Q0.4 = 0.5
+    expect(formatValue(makeUniform(BIT_Z, 4), 'hex', 2)).toBe('0xZ.Z');
+    expect(formatValue(makeUniform(BIT_X, 4), 'hex', 2)).toBe('0xX.X');
   });
 });

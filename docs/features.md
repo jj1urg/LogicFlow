@@ -66,7 +66,7 @@ generated:
 
 - `MODULE_IN` / `MODULE_OUT`: モジュール外部端子（ビット幅・シンボル配置辺の設定可）
 - `TOGGLE`（スイッチ/レバー）, `BUTTON`（モーメンタリボタン）, `CLOCK`（発振器）, `CONST`（0/1/X/Z/HEX定数）
-- `LED`（4値発光ランプ）, `SEVEN_SEG`（1〜2桁 4/8bit HEXデコード / 7bit直接入力対応）, `NUM_DISPLAY`（HEX/DEC/SIGNED/BIN表示器・多ビット確認向け）
+- `LED`（4値発光ランプ）, `SEVEN_SEG`（1〜2桁 4/8bit HEXデコード / 7bit直接入力・実機風チャンファー形状）, `NUM_DISPLAY`（HEX/DEC/SIGNED/BIN・固定小数点 `Q` 表記対応、分離実行モード中も表示基数・小数点位置の変更可）
   - ※ ビット幅が異なる配線を直接接続した場合、不足ビットは上位（MSB）を `0` パディング（全ビット `Z` のときは全 `Z`、全ビット `X` のときは全 `X` を維持）、超過ビットは下位ビットのみを使用（切り捨て）して表示します。
 
 ### 基本論理ゲート（全種 4 値対応・多ビット対応・2〜8入力可変）
@@ -88,7 +88,7 @@ generated:
 
 ### 配線 / バス / SV 風 Interface
 
-- `TUNNEL`（同名ネットのワイヤレス接続）
+- `TUNNEL`（同名ネットのワイヤレス接続・KiCad 風の最小六角シンボル＋外ラベル表示）
 - `SPLITTER`（マルチビットバスの分割 / 結合）
 - `IFACE_BUNDLE`（SystemVerilog `interface` 風の名前付き構造化バス: 意味のある信号名＋ビット幅を1本のバスに Pack / Unpack）
 

@@ -694,6 +694,19 @@ body,
   pointer-events: none;
 }
 
+.inspector-locked .inspector-run-editable input,
+.inspector-locked .inspector-run-editable select {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.run-editable-hint {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: #7dd3fc;
+  margin: -2px 0 8px;
+}
+
 .canvas-statusbar {
   position: absolute;
   bottom: max(12px, env(safe-area-inset-bottom));

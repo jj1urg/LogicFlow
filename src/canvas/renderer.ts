@@ -1369,6 +1369,37 @@ function drawLedGate(
   ctx.fillText(showSignals ? SIGNAL_LABELS[sig.bit] : '-', 0, 0.5);
 }
 
+function drawChamferedSegment(
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  halfThick: number,
+  bevel: number,
+) {
+  ctx.beginPath();
+  if (Math.abs(y1 - y2) < 0.01) {
+    // Horizontal chamfered bar (pointed hexagonal LED ends)
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x1 + bevel, y1 - halfThick);
+    ctx.lineTo(x2 - bevel, y1 - halfThick);
+    ctx.lineTo(x2, y1);
+    ctx.lineTo(x2 - bevel, y1 + halfThick);
+    ctx.lineTo(x1 + bevel, y1 + halfThick);
+  } else {
+    // Vertical chamfered bar (pointed hexagonal LED ends)
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x1 + halfThick, y1 + bevel);
+    ctx.lineTo(x1 + halfThick, y2 - bevel);
+    ctx.lineTo(x1, y2);
+    ctx.lineTo(x1 - halfThick, y2 - bevel);
+    ctx.lineTo(x1 - halfThick, y1 + bevel);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
 function drawSevenSegGate(
   ctx: CanvasRenderingContext2D,
   hw: number,
@@ -1384,24 +1415,31 @@ function drawSevenSegGate(
   ctx.lineWidth = 2;
   ctx.stroke();
 
+  // Subtle recessed LED window frame
+  roundRect(ctx, -hw + 5, -hh + 5, hw * 2 - 10, hh * 2 - 10, 5);
+  ctx.fillStyle = '#060a12';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(51, 65, 85, 0.55)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
   const cfg = getSevenSegConfig(gate.props);
   const fitted = showSignals && val ? fitValueWidth(val, cfg.bitWidth) : null;
 
-  // Segment coordinates relative to a single digit's center
+  // Real-hardware-style chamfered segment coordinates relative to a single digit's center
   const segs: [number, number, number, number][] = [
-    [-14, -32, 14, -32], // a
-    [16, -29, 16, -3], // b
-    [16, 3, 16, 29], // c
-    [-14, 32, 14, 32], // d
-    [-16, 3, -16, 29], // e
-    [-16, -29, -16, -3], // f
-    [-14, 0, 14, 0], // g
+    [-15, -33, 15, -33], // a (top)
+    [16.5, -31.5, 16.5, -1.5], // b (top-right)
+    [16.5, 1.5, 16.5, 31.5], // c (bottom-right)
+    [-15, 33, 15, 33], // d (bottom)
+    [-16.5, 1.5, -16.5, 31.5], // e (bottom-left)
+    [-16.5, -31.5, -16.5, -1.5], // f (top-left)
+    [-15, 0, 15, 0], // g (middle)
   ];
 
   const digitPitch = 50;
   const startX = -((cfg.digits - 1) * digitPitch) / 2;
 
-  ctx.lineCap = 'round';
   for (let d = 0; d < cfg.digits; d++) {
     const cx = startX + d * digitPitch;
     let mask = 0;
@@ -1449,12 +1487,8 @@ function drawSevenSegGate(
         ctx.shadowColor = color;
         ctx.shadowBlur = 10;
       }
-      ctx.strokeStyle = lit ? color : '#1e293b';
-      ctx.lineWidth = 5.5;
-      ctx.beginPath();
-      ctx.moveTo(cx + x1, y1);
-      ctx.lineTo(cx + x2, y2);
-      ctx.stroke();
+      ctx.fillStyle = lit ? color : '#1a2436';
+      drawChamferedSegment(ctx, cx + x1, y1, cx + x2, y2, 3.1, 3.1);
       ctx.restore();
     });
   }
@@ -1469,6 +1503,8 @@ function drawNumDisplayGate(
   showSignals: boolean,
 ) {
   const reqWidth = Math.max(1, gate.props.bitWidth ?? 4);
+  const fracBits = Math.max(0, Math.min(reqWidth, Math.round(gate.props.fracBits ?? 0)));
+  const radix = gate.props.radix ?? 'hex';
   const fitted = val ? fitValueWidth(val, reqWidth) : undefined;
   const sig = signalColor(fitted, showSignals);
   roundRect(ctx, -hw, -hh, hw * 2, hh * 2, 7);
@@ -1478,20 +1514,21 @@ function drawNumDisplayGate(
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  const text = showSignals && fitted ? formatValue(fitted, gate.props.radix ?? 'hex') : '---';
+  const text = showSignals && fitted ? formatValue(fitted, radix, fracBits) : '---';
+  const fontSize = text.length > 9 ? 10.5 : text.length > 6 ? 12 : 14;
   ctx.fillStyle = showSignals ? (sig.bit === BIT_0 ? '#e2e8f0' : sig.color) : '#64748b';
-  ctx.font = '700 14px ui-monospace, SFMono-Regular, monospace';
+  ctx.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, monospace`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, 0, -2);
+  ctx.fillText(text, 0, -2, hw * 2 - 10);
 
+  const fmtMeta =
+    fracBits > 0
+      ? `${radix.toUpperCase()} · Q${reqWidth - fracBits}.${fracBits}`
+      : `${radix.toUpperCase()} · ${reqWidth}b`;
   ctx.fillStyle = '#64748b';
   ctx.font = '600 8.5px ui-monospace, monospace';
-  ctx.fillText(
-    `${(gate.props.radix ?? 'hex').toUpperCase()} · ${gate.props.bitWidth ?? 4}b`,
-    0,
-    13,
-  );
+  ctx.fillText(fmtMeta, 0, 13, hw * 2 - 8);
 }
 
 function drawModulePortGate(
@@ -1538,30 +1575,68 @@ function drawModulePortGate(
 function drawTunnelGate(
   ctx: CanvasRenderingContext2D,
   hw: number,
-  hh: number,
+  _hh: number,
   gate: GateInstance,
   val: LogicValue | undefined,
   showSignals: boolean,
 ) {
   const sig = signalColor(val, showSignals);
+  const bw = gate.props.bitWidth ?? 1;
+  const rawName = gate.props.netName?.trim() || 'NET';
+  const label = bw > 1 ? `${rawName}[${bw}]` : rawName;
+
+  ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+  const textW = ctx.measureText(label).width;
+
+  // Compact KiCad-style minimal hexagonal terminal glyph right at the connection pin (-hw, 0)
+  const gx0 = -hw;
   ctx.beginPath();
-  ctx.moveTo(-hw, 0);
-  ctx.lineTo(-hw + 10, -hh);
-  ctx.lineTo(hw, -hh);
-  ctx.lineTo(hw, hh);
-  ctx.lineTo(-hw + 10, hh);
+  ctx.moveTo(gx0, 0);
+  ctx.lineTo(gx0 + 5.5, -5.5);
+  ctx.lineTo(gx0 + 13.5, -5.5);
+  ctx.lineTo(gx0 + 18, 0);
+  ctx.lineTo(gx0 + 13.5, 5.5);
+  ctx.lineTo(gx0 + 5.5, 5.5);
   ctx.closePath();
   ctx.fillStyle = '#0f172a';
   ctx.fill();
   ctx.strokeStyle = sig.color;
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 1.8;
   ctx.stroke();
 
-  ctx.fillStyle = '#e2e8f0';
-  ctx.font = '700 10px ui-monospace, monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(gate.props.netName || 'NET', 4, 0);
+  // Small center indicator inside the compact hex glyph
+  ctx.beginPath();
+  ctx.arc(gx0 + 9.5, 0, 2, 0, Math.PI * 2);
+  ctx.fillStyle = sig.color;
+  ctx.fill();
+
+  // Sleek baseline stem under the external label text (distinct from solid MODULE_IN/OUT blocks)
+  const labelStartX = gx0 + 22;
+  const lineEndX = Math.max(hw, labelStartX + textW + 4);
+  ctx.beginPath();
+  ctx.moveTo(gx0 + 18, 0);
+  ctx.lineTo(lineEndX, 0);
+  ctx.strokeStyle = showSignals ? sig.color : '#64748b';
+  ctx.lineWidth = 1.4;
+  ctx.globalAlpha = 0.75;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  // Label rendered cleanly outside the compact glyph (kept upright when rotated 180°)
+  ctx.save();
+  ctx.fillStyle = showSignals && sig.bit !== BIT_0 ? sig.color : '#e2e8f0';
+  ctx.textBaseline = 'bottom';
+  if (gate.rotation === 180) {
+    ctx.translate(labelStartX + textW / 2, -3.5);
+    ctx.rotate(Math.PI);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(label, 0, 0);
+  } else {
+    ctx.textAlign = 'left';
+    ctx.fillText(label, labelStartX, -3.5);
+  }
+  ctx.restore();
 }
 
 function drawSplitterGate(

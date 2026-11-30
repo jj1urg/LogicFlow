@@ -100,6 +100,8 @@ export interface GateProps {
   pressed?: boolean;
   /** Display radix for NUM_DISPLAY */
   radix?: 'hex' | 'dec' | 'signed' | 'bin';
+  /** Fixed-point fractional bit count for NUM_DISPLAY (0..bitWidth, default 0) */
+  fracBits?: number;
   /** SEVEN_SEG mode: 'hex' (4/8-bit 1..2 digit decoder) or 'direct' (7-bit segments) */
   segMode?: 'hex' | 'direct';
   /** Number of HEX digits for SEVEN_SEG in hex mode (1..2, default 1) */

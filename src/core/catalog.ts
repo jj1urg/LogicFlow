@@ -120,10 +120,11 @@ export const GATE_CATALOG: Record<GateType, GateCatalogEntry> = {
     name: '数値表示器 (Probe)',
     shortName: 'HEX',
     category: 'io',
-    description: 'マルチビット配線の値を HEX / DEC / BIN でリアルタイム表示',
+    description:
+      'マルチビット配線の値を HEX / DEC / SIGNED / BIN（固定小数点対応）でリアルタイム表示',
     defaultWidth: 84,
     defaultHeight: 44,
-    defaultProps: { bitWidth: 4, radix: 'hex' },
+    defaultProps: { bitWidth: 4, radix: 'hex', fracBits: 0 },
   },
 
   // Wiring & Buses
@@ -134,7 +135,7 @@ export const GATE_CATALOG: Record<GateType, GateCatalogEntry> = {
     category: 'wiring',
     description: '同じ名前のトンネル同士をワイヤレス接続',
     defaultWidth: 64,
-    defaultHeight: 28,
+    defaultHeight: 24,
     defaultProps: { bitWidth: 1, netName: 'NET_A' },
   },
   SPLITTER: {

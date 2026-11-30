@@ -574,39 +574,51 @@ export function useProjectStore() {
       propsPatch?: Partial<GateProps>,
       recordHistory = true,
     ) => {
-      mutateProject((d) => {
-        const circ = d.circuits[d.activeCircuitId];
-        if (!circ) return;
-        const g = circ.gates.find((x) => x.id === gateId);
-        if (!g) return;
-        Object.assign(g, patch);
-        if (propsPatch) {
-          g.props = { ...g.props, ...propsPatch };
-        }
-        // Only mark HDL diverged on real structural edits (not live TOGGLE/MODULE_IN value clicks!)
-        if (recordHistory) {
-          markHdlDiverged(circ);
-        }
-        // Re-route connected wires if rotation or pin count changed
-        if (
-          patch.rotation !== undefined ||
-          propsPatch?.inputCount !== undefined ||
-          propsPatch?.selectBits !== undefined ||
-          propsPatch?.displayMode !== undefined ||
-          propsPatch?.splitWidths !== undefined ||
-          propsPatch?.splitMode !== undefined ||
-          propsPatch?.bundleMode !== undefined ||
-          propsPatch?.interfaceFields !== undefined ||
-          propsPatch?.hasCarryIn !== undefined ||
-          propsPatch?.hasEnable !== undefined ||
-          propsPatch?.segDigits !== undefined ||
-          propsPatch?.segMode !== undefined
-        ) {
-          circ.wires = rerouteWiresForGates(new Set([gateId]), circ, d);
-        }
-      }, recordHistory);
+      // Allow changing NUM_DISPLAY display format (radix / fixed-point fracBits) even while locked in Run mode
+      const isDisplayFormatOnly =
+        Object.keys(patch).length === 0 &&
+        propsPatch !== undefined &&
+        Object.keys(propsPatch).length > 0 &&
+        Object.keys(propsPatch).every((k) => k === 'radix' || k === 'fracBits');
+
+      mutateProject(
+        (d) => {
+          const circ = d.circuits[d.activeCircuitId];
+          if (!circ) return;
+          const g = circ.gates.find((x) => x.id === gateId);
+          if (!g) return;
+          if (editLocked && isDisplayFormatOnly && g.type !== 'NUM_DISPLAY') return;
+          Object.assign(g, patch);
+          if (propsPatch) {
+            g.props = { ...g.props, ...propsPatch };
+          }
+          // Only mark HDL diverged on real structural edits (not live TOGGLE/MODULE_IN value clicks or display format tweaks!)
+          if (recordHistory && !isDisplayFormatOnly) {
+            markHdlDiverged(circ);
+          }
+          // Re-route connected wires if rotation or pin count changed
+          if (
+            patch.rotation !== undefined ||
+            propsPatch?.inputCount !== undefined ||
+            propsPatch?.selectBits !== undefined ||
+            propsPatch?.displayMode !== undefined ||
+            propsPatch?.splitWidths !== undefined ||
+            propsPatch?.splitMode !== undefined ||
+            propsPatch?.bundleMode !== undefined ||
+            propsPatch?.interfaceFields !== undefined ||
+            propsPatch?.hasCarryIn !== undefined ||
+            propsPatch?.hasEnable !== undefined ||
+            propsPatch?.segDigits !== undefined ||
+            propsPatch?.segMode !== undefined
+          ) {
+            circ.wires = rerouteWiresForGates(new Set([gateId]), circ, d);
+          }
+        },
+        recordHistory && !isDisplayFormatOnly,
+        isDisplayFormatOnly,
+      );
     },
-    [mutateProject],
+    [mutateProject, editLocked],
   );
 
   /** Replace a gate with another component type while preserving and re-attaching existing wires */

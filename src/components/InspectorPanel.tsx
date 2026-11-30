@@ -169,6 +169,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <GateInspector
             gate={selectedGate}
             project={project}
+            editLocked={editLocked}
             onUpdate={(patch, propsPatch) => onUpdateGate(selectedGate.id, patch, propsPatch)}
             onReplace={(newType) => onReplaceGate(selectedGate.id, newType)}
             onOpenCircuit={onOpenCircuit}
@@ -299,6 +300,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 const GateInspector: React.FC<{
   gate: GateInstance;
   project: ProjectDocument;
+  editLocked: boolean;
   onUpdate: (patch: Partial<GateInstance>, propsPatch?: Partial<GateProps>) => void;
   onReplace: (newType: GateType) => void;
   onOpenCircuit: (circuitId: string) => void;
@@ -308,6 +310,7 @@ const GateInspector: React.FC<{
 }> = ({
   gate,
   project,
+  editLocked,
   onUpdate,
   onReplace,
   onOpenCircuit,
@@ -421,10 +424,52 @@ const GateInspector: React.FC<{
               min={1}
               max={32}
               value={p.bitWidth ?? 1}
-              onChange={(e) =>
-                onUpdate({}, { bitWidth: Math.max(1, Math.min(32, Number(e.target.value) || 1)) })
-              }
+              onChange={(e) => {
+                const nextBw = Math.max(1, Math.min(32, Number(e.target.value) || 1));
+                if (gate.type === 'NUM_DISPLAY' && (p.fracBits ?? 0) > nextBw) {
+                  onUpdate({}, { bitWidth: nextBw, fracBits: nextBw });
+                } else {
+                  onUpdate({}, { bitWidth: nextBw });
+                }
+              }}
             />
+          </div>
+        )}
+
+        {gate.type === 'NUM_DISPLAY' && (
+          <div className="inspector-run-editable">
+            <div className="field-row">
+              <label>小数点位置 (小数部 bit)</label>
+              <input
+                type="number"
+                min={0}
+                max={p.bitWidth ?? 4}
+                value={Math.max(0, Math.min(p.bitWidth ?? 4, p.fracBits ?? 0))}
+                onChange={(e) => {
+                  const bw = p.bitWidth ?? 4;
+                  const raw = parseInt(e.target.value, 10);
+                  const nextFrac = Number.isNaN(raw) ? 0 : Math.max(0, Math.min(bw, raw));
+                  onUpdate({}, { fracBits: nextFrac });
+                }}
+              />
+            </div>
+            <div className="field-row">
+              <label>表示基数</label>
+              <select
+                value={p.radix ?? 'hex'}
+                onChange={(e) => onUpdate({}, { radix: e.target.value as GateProps['radix'] })}
+              >
+                <option value="hex">16進数 (HEX)</option>
+                <option value="dec">10進数 (DEC)</option>
+                <option value="signed">符号付き10進 (SIGNED)</option>
+                <option value="bin">2進数 (BIN)</option>
+              </select>
+            </div>
+            {editLocked && (
+              <div className="run-editable-hint">
+                ※ 数値表示器の表示基数・小数点位置は実行モード中も変更できます
+              </div>
+            )}
           </div>
         )}
 
@@ -524,21 +569,6 @@ const GateInspector: React.FC<{
             >
               <option value="on">あり (EN 有効時のみ更新)</option>
               <option value="off">なし (常にクロックで更新)</option>
-            </select>
-          </div>
-        )}
-
-        {gate.type === 'NUM_DISPLAY' && (
-          <div className="field-row">
-            <label>表示基数</label>
-            <select
-              value={p.radix ?? 'hex'}
-              onChange={(e) => onUpdate({}, { radix: e.target.value as GateProps['radix'] })}
-            >
-              <option value="hex">16進数 (HEX)</option>
-              <option value="dec">10進数 (DEC)</option>
-              <option value="signed">符号付き10進 (SIGNED)</option>
-              <option value="bin">2進数 (BIN)</option>
             </select>
           </div>
         )}
