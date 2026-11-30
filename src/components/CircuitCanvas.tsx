@@ -239,6 +239,13 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
   const vpRafRef = useRef<number | null>(null);
   const pendingVpRef = useRef<Viewport | null>(null);
   const stopInertiaRef = useRef<() => void>(() => {});
+  const mouseHoldTimerRef = useRef<number | null>(null);
+  const clearMouseHoldTimer = useCallback(() => {
+    if (mouseHoldTimerRef.current !== null) {
+      window.clearTimeout(mouseHoldTimerRef.current);
+      mouseHoldTimerRef.current = null;
+    }
+  }, []);
 
   const setVpSynced = useCallback(
     (nextOrFn: Viewport | ((prev: Viewport) => Viewport)) => {
@@ -281,8 +288,9 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
   useEffect(() => {
     return () => {
       if (vpRafRef.current !== null) window.cancelAnimationFrame(vpRafRef.current);
+      clearMouseHoldTimer();
     };
-  }, []);
+  }, [clearMouseHoldTimer]);
 
   const zoomToFit = useCallback(() => {
     const el = containerRef.current;
@@ -552,6 +560,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
 
   const handleMouseDown = (e: React.MouseEvent) => {
     stopInertiaRef.current();
+    clearMouseHoldTimer();
     const screenPt = getLocalScreenPt(e.clientX, e.clientY);
     const worldPt = screenToWorld(screenPt, vp);
 
@@ -813,6 +822,17 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
         moved: false,
         clickedGate: gateHit,
       };
+      // In locked Run mode, pressing & holding a subcircuit pops open live internal preview immediately (LINE-style preview)
+      if (editLocked && gateHit.type === 'SUBCIRCUIT' && gateHit.props.subcircuitId) {
+        const subDoc = project.circuits[gateHit.props.subcircuitId];
+        if (subDoc && !subDoc.isStub) {
+          const targetId = gateHit.id;
+          mouseHoldTimerRef.current = window.setTimeout(() => {
+            mouseHoldTimerRef.current = null;
+            onOpenLiveSubcircuitPopup(targetId);
+          }, 320);
+        }
+      }
       return;
     }
 
@@ -872,7 +892,12 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     }
 
     if (d.kind === 'gates') {
-      if (editLocked) return;
+      if (editLocked) {
+        if (Math.hypot(screenPt.x - d.startScreen.x, screenPt.y - d.startScreen.y) > 6) {
+          clearMouseHoldTimer();
+        }
+        return;
+      }
       const dist = Math.hypot(screenPt.x - d.startScreen.x, screenPt.y - d.startScreen.y);
       if (dist > 4) {
         if (!d.moved && d.clickedGate?.type === 'BUTTON') {
@@ -968,6 +993,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
   };
 
   const handleMouseUp = () => {
+    clearMouseHoldTimer();
     const d = dragRef.current;
     if (d.kind === 'gates' && d.clickedGate) {
       if (d.clickedGate.type === 'BUTTON') {
@@ -1277,7 +1303,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     // Unified 1-finger (pan / tap / wire-handle drag / long-press gate or wire drag & context menu) & 2-finger (pinch + pan) touch controller
     let pinchState: { dist: number; cx: number; cy: number } | null = null;
     let singleTouch: {
-      mode: 'pending' | 'pan' | 'drag-gate' | 'drag-wire' | 'context-hold';
+      mode: 'pending' | 'pan' | 'drag-gate' | 'drag-wire' | 'context-hold' | 'live-opened';
       startClientX: number;
       startClientY: number;
       lastClientX: number;
@@ -1422,7 +1448,13 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
         }
 
         const st = {
-          mode: 'pending' as 'pending' | 'pan' | 'drag-gate' | 'drag-wire' | 'context-hold',
+          mode: 'pending' as
+            | 'pending'
+            | 'pan'
+            | 'drag-gate'
+            | 'drag-wire'
+            | 'context-hold'
+            | 'live-opened',
           startClientX: t.clientX,
           startClientY: t.clientY,
           lastClientX: t.clientX,
@@ -1487,6 +1519,19 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
                 cur.onSelect(new Set(), new Set([wireHit.wire.id]));
               }
               setTouchHoldMode('wire-hold');
+            } else if (
+              cur.editLocked &&
+              gateHit?.type === 'SUBCIRCUIT' &&
+              gateHit.props.subcircuitId &&
+              cur.project.circuits[gateHit.props.subcircuitId] &&
+              !cur.project.circuits[gateHit.props.subcircuitId].isStub
+            ) {
+              // In locked Run mode, long-pressing a subcircuit immediately opens live internal preview (LINE-style preview)
+              st.mode = 'live-opened';
+              if (!cur.selectedGateIds.has(gateHit.id)) {
+                cur.onSelect(new Set([gateHit.id]), new Set());
+              }
+              cur.onOpenLiveSubcircuitPopup(gateHit.id);
             } else {
               st.mode = 'context-hold';
               if (gateHit && !cur.selectedGateIds.has(gateHit.id)) {
@@ -1675,6 +1720,10 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
       const cur = touchCtxRef.current;
       if (st.buttonDownId) {
         cur.onButtonPress(st.buttonDownId, false);
+      }
+
+      if (st.mode === 'live-opened') {
+        return;
       }
 
       if (st.mode === 'pan') {
@@ -2005,6 +2054,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
+        onMouseLeave={clearMouseHoldTimer}
         onDoubleClick={handleDoubleClick}
         onContextMenu={handleContextMenu}
       />

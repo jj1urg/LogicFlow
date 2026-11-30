@@ -1085,6 +1085,13 @@ body,
   margin: 4px 2px;
 }
 
+.ctx-empty-note {
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
 .ctx-header-inline {
   display: flex;
   align-items: center;

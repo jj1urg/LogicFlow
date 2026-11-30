@@ -191,17 +191,24 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
               )}
             </>
           )}
-          {!menu.gate && !menu.wire && circuitHasHdlSource && (
-            <button
-              className="ctx-item"
-              onClick={() => run(() => onOpenHdlSource(activeCircuitId))}
-            >
-              <FileCode2 size={14} /> <span>このモジュールの元 HDL ソースを表示</span>
-            </button>
+          {menu.gate && !menu.wire && !canWatchGate && menu.gate.type !== 'SUBCIRCUIT' && (
+            <div className="ctx-empty-note">このパーツに実行中のメニュー操作はありません</div>
           )}
-          <button className="ctx-item" onClick={() => run(onZoomToFit)}>
-            <Maximize2 size={14} /> <span>回路全体を表示 (ズーム調整)</span> <kbd>F</kbd>
-          </button>
+          {!menu.gate && !menu.wire && (
+            <>
+              {circuitHasHdlSource && (
+                <button
+                  className="ctx-item"
+                  onClick={() => run(() => onOpenHdlSource(activeCircuitId))}
+                >
+                  <FileCode2 size={14} /> <span>このモジュールの元 HDL ソースを表示</span>
+                </button>
+              )}
+              <button className="ctx-item" onClick={() => run(onZoomToFit)}>
+                <Maximize2 size={14} /> <span>回路全体を表示 (ズーム調整)</span> <kbd>F</kbd>
+              </button>
+            </>
+          )}
         </>
       ) : (
         <>
