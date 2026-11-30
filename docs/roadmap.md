@@ -2,10 +2,25 @@
 type: roadmap
 title: LogicFlow エコシステム開発ロードマップ & リポジトリ構成方針
 description: LogicFlow 本体（FPGA エクスポート構想含む）・VSCode 拡張・Power Simulator・LogicFlow Analog の 4 プロダクト構想、技術方針、段階的開発フェーズ、およびリポジトリ分離／モノレポ移行戦略
-tags: [roadmap, strategy, ecosystem, vscode, rust, tauri, fpga, analog, spice, monorepo, logicflow]
+tags:
+  [
+    roadmap,
+    strategy,
+    ecosystem,
+    vscode,
+    rust,
+    tauri,
+    fpga,
+    analog,
+    spice,
+    cloudflare,
+    sync,
+    monorepo,
+    logicflow,
+  ]
 generated:
   by: agent/antigravity
-  at: 2026-12-01T00:07:00+09:00
+  at: 2026-12-01T01:23:00+09:00
 ---
 
 # LogicFlow エコシステム開発ロードマップ
@@ -43,6 +58,17 @@ generated:
     - 既存の階層 Verilog (`.v`) エクスポートを拡張し、**「FPGA ボードプロファイル（外付け JSON）」** を読み込んで物理ピン（`SW`, `BTN`, `LED`, `SEG7`, `CLK` 等のパッケージピン番号・IOSTANDARD）を割り当てられるオプションを設ける。
     - 合成用 Verilog (`.v`)（必要に応じクロック分周・7 セグメントダイナミック点灯ラッパを自動生成）＋ 制約ファイル（Vivado 用 `.xdc` / ISE 用 `.ucf`）＋ ワンコマンド合成・書き込み用 Tcl スクリプト（`build_and_program.tcl`）を一式 ZIP で書き出せるようにする。
     - ボード固有設定を JSON に外出しすることで本体コードを汚さず、教員が学科ボード用プロファイルを 1 ファイル配布するだけで対応できる構成とする（対象ボードの FPGA ファミリ：Artix-7 / Spartan-7 / Spartan-6 等は後日確認のうえ細部を調整）。
+- **将来オプション検証項目：Optional Cloud Sync ＆ URL 共有（Cloudflare Workers + D1 + R2 + KV）**
+  - **背景**: PC・iPad・スマートフォン間で同一アカウントの作業状態（開いているタブ構成 `openTabIds` / `activeCircuitId` を含むプロジェクト JSON）をシームレスに同期したい需要がある。
+  - **Local-First 原則（[`scope.md`](./scope.md) との両立）**:
+    - ログインは完全オプションとし、未ログインでも従来どおりローカル保存（`localStorage` / `.lcirc.json`）およびオフライン PWA で 100% 動作する軽快さを維持する。
+  - **Cloudflare スタックの役割分担**:
+    - **認証 + KV**: パスワード自前管理を避け **GitHub / Google OAuth**（または Passkey）を採用。セッションおよび OAuth `state` は TTL 自動失効が容易な **KV** で管理する。
+    - **D1 (SQLite)**: ユーザー情報・プロジェクト一覧メタデータ（`user_id`, `project_id`, `name`, `updated_at`, `revision`, `r2_key`）および楽観的ロックによる競合検知を担う。
+    - **R2**: 構造化プロジェクト JSON（`.lcirc.json` の gzip 圧縮本体）を保存し、大規模 HDL プロジェクトでも D1 の行サイズ制限を回避しつつエグレス無料で配信する。
+  - **同期方式と副次機能**:
+    - リアルタイム多人数共同編集（CRDT / Durable Objects）は導入せず、**編集停止 2〜3 秒デバウンス自動保存 ＋ 画面復帰（`visibilitychange`）時の `revision` 照合**による軽量同期とする。競合時は自動マージせず「クラウド読み込み / ローカル上書き / 別名保存」の 3 択ダイアログで安全に解決する。
+    - 同一基盤の副産物として、授業サンプル配布やレポート添付に使える **読み取り専用スナップショット URL 共有（`/s/<id>`）** にも対応しやすく、将来は `LogicFlow Analog` を含むエコシステム共通アカウント基盤へ拡張可能とする。
 
 ### 2.2 LogicFlow Visualizer for VSCode
 
@@ -121,6 +147,7 @@ Web 版と VSCode 拡張のコード重複（フォーク分岐による保守�
    - バグ修正・操作性改善・テスト拡充を継続し、`v1.0` 相当の完成度を目指す。
    - `src/core/` と `src/canvas/` の責務分離を維持する。
    - （オプション検証）対象 FPGA ファミリ確認後、ボードプロファイル JSON ＋ `.v`/`.xdc`（または `.ucf`）/`Tcl` 一式エクスポートのプロトタイプを検証する。
+   - （オプション検証・`v1.0` 以降）Cloudflare Workers + D1 + R2 + KV を用いた完全任意の Local-First クラウド同期（作業タブ含む構造化 JSON 同期）および URL 共有機能を検証する。
 2. **Phase 2 — LogicFlow Visualizer for VSCode 開発**
    - 現行リポジトリを TS モノレポ（`packages/` + `apps/`）へ再編し、`apps/vscode` を追加する。
    - 現行 TS エンジン＋Canvas でリアルタイム RTL プレビュー＆対話シミュレーションを実現する。
