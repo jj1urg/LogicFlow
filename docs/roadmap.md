@@ -1,30 +1,31 @@
 ---
 type: roadmap
 title: LogicFlow エコシステム開発ロードマップ & リポジトリ構成方針
-description: LogicFlow 本体・VSCode 拡張・Power Simulator の 3 プロダクト構想、技術方針、段階的開発フェーズ、およびリポジトリ分離／モノレポ移行戦略
-tags: [roadmap, strategy, ecosystem, vscode, rust, tauri, monorepo, logicflow]
+description: LogicFlow 本体（FPGA エクスポート構想含む）・VSCode 拡張・Power Simulator・LogicFlow Analog の 4 プロダクト構想、技術方針、段階的開発フェーズ、およびリポジトリ分離／モノレポ移行戦略
+tags: [roadmap, strategy, ecosystem, vscode, rust, tauri, fpga, analog, spice, monorepo, logicflow]
 generated:
   by: agent/antigravity
-  at: 2026-11-29T22:20:00+09:00
+  at: 2026-12-01T00:07:00+09:00
 ---
 
 # LogicFlow エコシステム開発ロードマップ
 
-本ドキュメントは、現行の LogicFlow が培った **「直感的な GUI 回路描画・4 値リアルタイム可視化・ライブ内部ポップアップ」** というコア資産を活かしつつ、用途ごとに無理なく発展させるための **3 プロダクト構成** と **開発ロードマップ・リポジトリ構成方針** を定義します。
+本ドキュメントは、現行の LogicFlow が培った **「直感的な GUI 回路描画・4 値リアルタイム可視化・ライブ内部ポップアップ」** というコア資産を活かしつつ、デジタルからアナログ・実機教育まで無理なく発展させるための **4 プロダクト構成** と **開発ロードマップ・リポジトリ構成方針** を定義します。
 
 現行 LogicFlow 本体のスコープ境界は [`scope.md`](./scope.md) を参照してください。
 
 ---
 
-## 1. 3 プロダクトの役割分担
+## 1. 4 プロダクトの役割分担
 
-1 つのアプリに全機能を詰め込んで肥大化させるのではなく、ユーザー体験と技術要件の異なる 3 つのプロダクトとして役割を明確に分離します。
+1 つのアプリに全機能を詰め込んで肥大化させるのではなく、ユーザー体験と技術要件の異なる 4 つのプロダクトとして役割を明確に分離します。
 
 | プロダクト                          | 立ち位置・コア価値                                                                                                                                                 | 主な入力・操作                                                        | 想定プラットフォーム                                       |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- | ---------------------------------------------------------- |
-| **LogicFlow**（現行）               | レッドストーンのように気軽に組めて 4 値信号の動きが直感的に分かるモダン GUI ツール＋軽量 HDL 連携                                                                  | GUI での作図・実験が主体（学習・試作・構造理解）                      | Web (Cloudflare Workers) / PWA                             |
+| **LogicFlow**（現行）               | レッドストーンのように気軽に組めて 4 値信号の動きが直感的に分かるモダン GUI ツール＋軽量 HDL 連携（＋将来オプション：教育向け FPGA エクスポート）                  | GUI での作図・実験が主体（学習・試作・構造理解）                      | Web (Cloudflare Workers) / PWA                             |
 | **LogicFlow Visualizer for VSCode** | Markdown / Typst Preview のように、記述中の Verilog/SV の回路構造を隣でリアルタイム合成・視覚化・即席シミュレーションできる拡張（モダンで気軽な DigitalJS 目指し） | VSCode 上の `.v` / `.sv` 編集（複数ファイル自動監視・保存時即時反映） | VSCode Extension (Extension Host + Webview)                |
 | **LogicFlow Power Simulator**       | `iverilog + vvp + VCD` 相当の検証フローを統合し、LogicFlow の GUI 可視化（波形 × 回路図タイムトラベル）で信号の流れを把握できる本格 HDL シミュレータ               | HDL・テストベンチインポート主体（遅延・シミュレーション構文対応）     | ネイティブデスクトップ (Tauri) + CLI（将来 WASM 展開も可） |
+| **LogicFlow Analog**                | 論文・講義資料品質の美しい回路図エディタから出発し、電気・電子・電源・CMOS トランジスタ回路〜デジタル混在まで視覚的に学べる教育用アナログ回路シミュレータ          | GUI での美しい回路図作図・SVG/TeX/Typst 出力・リアルタイム解析        | Web (TS) → 将来 Rust + WASM / デスクトップ                 |
 
 ---
 
@@ -35,6 +36,13 @@ generated:
 - [`scope.md`](./scope.md) の方針を維持し、「気軽に組んでリアルタイムに見える」軽快さと完成度を最優先とする。
 - 今後は大きな方向転換よりもバグ修正・操作性磨き・安定化を進め、`v1.0` 相当の完成度を目指す。
 - [`architecture.md`](./architecture.md) で定めた `src/core/`（DOM 非依存の純粋 TS）と `src/canvas/`（Canvas 2D 描画）の疎結合を保ち、他プロダクトへ切り出しやすい状態を維持する。
+- **将来オプション検証項目：教育向け Xilinx FPGA エクスポート（ISE Schematic 代替）**
+  - **背景**: 大学の論理回路演習において、HDL ではなく回路図（Schematic）で組んだ論理回路を Xilinx FPGA ボードへ書き込みたい需要があるが、Vivado が Schematic エントリ非対応のため VMware + Linux 上の旧 Xilinx ISE に依存している課題がある。
+  - **シンプルさを崩さない設計方針**:
+    - ビットストリーム生成・JTAG 書き込み本体は外部ツールチェーン（Vivado / ISE）へ委譲し、ブラウザ本体へ重いベンダ依存を持ち込まない。
+    - 既存の階層 Verilog (`.v`) エクスポートを拡張し、**「FPGA ボードプロファイル（外付け JSON）」** を読み込んで物理ピン（`SW`, `BTN`, `LED`, `SEG7`, `CLK` 等のパッケージピン番号・IOSTANDARD）を割り当てられるオプションを設ける。
+    - 合成用 Verilog (`.v`)（必要に応じクロック分周・7 セグメントダイナミック点灯ラッパを自動生成）＋ 制約ファイル（Vivado 用 `.xdc` / ISE 用 `.ucf`）＋ ワンコマンド合成・書き込み用 Tcl スクリプト（`build_and_program.tcl`）を一式 ZIP で書き出せるようにする。
+    - ボード固有設定を JSON に外出しすることで本体コードを汚さず、教員が学科ボード用プロファイルを 1 ファイル配布するだけで対応できる構成とする（対象ボードの FPGA ファミリ：Artix-7 / Spartan-7 / Spartan-6 等は後日確認のうえ細部を調整）。
 
 ### 2.2 LogicFlow Visualizer for VSCode
 
@@ -51,26 +59,48 @@ generated:
   - UI 描画層は LogicFlow の Canvas 2D 資産を共有し、ネイティブ GUI をゼロから再実装するコストを避ける。
 - **物理タイミング・遅延・外部 IP の線引き**:
   - **対応対象**: テストベンチ構文（`initial`, `forever`, NBA `<=`, `$display` 等）、論理遅延（`#delay`, `` `timescale ``）を扱う離散イベントキュー（Active / Inactive / NBA リージョン）、簡易伝搬遅延によるグリッチ・ハザード観察。
-  - **非対応（スコープ外）**: ベンダ固有 IP の再現、FPGA 配置配線 (P&R) 依存の実測静的タイミング解析 (STA / `.xdc` / `.sdf`)、SPICE 相当のアナログ電気特性解析。
+  - **非対応（スコープ外）**: ベンダ固有 IP の再現、FPGA 配置配線 (P&R) 依存の実測静的タイミング解析 (STA / `.xdc` / `.sdf`)、SPICE 相当のアナログ電気特性解析（アナログ領域は `LogicFlow Analog` が担当）。
+
+### 2.4 LogicFlow Analog（美しい回路図エディタ ＆ 教育用アナログ／混在シミュレータ）
+
+- **狙いと裏テーマ**:
+  - **表テーマ（教育用シミュレーション）**: 電気回路・アナログ電子回路・電源回路・集積回路（NMOS/PMOS トランジスタレベルの CMOS 回路・電流グラフ等）から論理回路まで、電圧・電流の動きを視覚的に理解できる教育ツール。
+  - **裏テーマ（美しい回路図エディタ）**: CircuiTikZ や Typst `zap` は美しいが記述が煩雑、draw.io や Excel 方眼は電気回路モデル（端子スナップ・配線追従・規格記号）に欠ける、という研究室・教育現場の課題を解決するモダン GUI 作図ツール。
+- **フル SPICE 自作の沼を避ける 3 段階アプローチ**:
+  1. **Stage 1 — 美しい回路図エディタ（シミュレーション無しで先行リリース可）**:
+     - LogicFlow で培ったグリッド／自由配線・A\* 自動直交配線・端子スナップの思想を継承し、JIS / IEEE 規格の美しいベクタ記号・数式ラベル（$V_{\text{DD}}, R_1, I_D$ 等）を備える。
+     - 高精細 **SVG / PNG / PDF** エクスポートに加え、**CircuiTikZ / Typst `zap` コード書き出し** を目指し、論文・講義スライド・レポート制作ツールとして単体で即実用できる価値を提供する。
+  2. **Stage 2 — 教育用リアルタイム MNA シミュレータ**:
+     - フル SPICE を最初から自作せず、**修正節点解析（MNA: Modified Nodal Analysis）＋ LU 分解 ＋ Newton-Raphson** による軽量・リアルタイム解析エンジンを構築する（線形 R/L/C・電源・理想オペアンプ・簡易ダイオード・Level-1 Shichman-Hodges NMOS/PMOS・簡易 Ebers-Moll BJT・台形法過渡解析）。
+     - 電圧カラー・電流アニメーション・$I_D$-$V_{DS}$ / 過渡波形グラフを 60fps で描画し、電源回路や CMOS インバータ・差動増幅回路の直感的な理解を実現する（小〜中規模は TS で開始し、必要に応じて Rust + WASM へ移行）。
+  3. **Stage 3 — 本格アナログ＋デジタル混在解析**:
+     - 厳密なスイッチング電源解析や SPICE モデル（`.model` / `.subckt`）が必要になった段階で、解析バックエンドを差し替え可能な構造（**Pure Rust コアの拡張** または **ngspice の WASM ビルド連携**）とし、LogicFlow のデジタルブロックとの混在シミュレーション・CMOS トランジスタ回路の論理ゲート抽象化へ発展させる。
 
 ---
 
 ## 3. リポジトリ構成・モノレポ戦略
 
-Web 版と VSCode 拡張のコード重複（フォーク分岐による保守コスト増）を防ぎつつ、Rust ネイティブビルドの重さを現行 Web リポジトリへ持ち込まない **ハイブリッド構成** を採用する。
+Web 版と VSCode 拡張のコード重複（フォーク分岐による保守コスト増）を防ぎつつ、Rust ネイティブビルドやアナログ回路特有の記号・ソルバ資産を現行 Web リポジトリへ無理に混ぜない **ハイブリッド構成** を採用する。
 
 ```text
 ① LogicFlow リポジトリ（TypeScript モノレポ：軽量・高速）
 ├── packages/
-│   ├── core/          # 4値シミュレータ・A*ルータ・HDL合成（純粋TS）
+│   ├── core/          # 4値シミュレータ・A*ルータ・HDL合成・FPGA制約生成（純粋TS）
 │   └── canvas-ui/     # Canvas 2D描画・ライブポップアップ・波形UI
 └── apps/
     ├── web/           # 現行 LogicFlow（Cloudflare Workers 配信対象: apps/web/dist）
     └── vscode/        # LogicFlow Visualizer for VSCode（Extension + Webview）
 
 ② logicflow-power-sim リポジトリ（新規独立リポジトリ：Rust + Tauri）
-├── crates/            # Pure Rust シミュレータコア（CLI / ネイティブ / WASM）
+├── crates/            # Pure Rust デジタル離散イベントシミュレータコア（CLI / ネイティブ / WASM）
 └── app/               # Tauri デスクトップアプリ（UI描画は ① の packages/canvas-ui を参照）
+
+③ logicflow-analog リポジトリ（新規独立リポジトリ：TS Web → 将来 Rust/WASM ソルバ接続）
+├── packages/
+│   ├── schematic/     # JIS/IEEE アナログ記号・回路図エディタ・SVG/CircuiTikZ/Typst出力
+│   └── solver/        # 軽量 MNA リアルタイム解析（将来 Pure Rust / ngspice-WASM 差し替え可）
+└── apps/
+    └── web/           # LogicFlow Analog Web アプリ（操作感・テーマを LogicFlow と統一）
 ```
 
 ### 運用・移行ルール
@@ -79,22 +109,24 @@ Web 版と VSCode 拡張のコード重複（フォーク分岐による保守�
 - **リリース・タグ分離**:
   - ① の Web 本体は現行どおり `vx.y.0` / `vx.y.z`（[`versioning.md`](./versioning.md) 準拠）を維持し、Cloudflare Workers は `apps/web/dist` を配信する。
   - VSCode 拡張は `vscode-v0.1.0` のようにプレフィックス付きタグで独立リリースする。
-  - ② の Power Simulator は別リポジトリで独自のバージョン・README・Win/Mac/Linux 向け GitHub Releases CI を管理する。
+  - ② の Power Simulator および ③ の LogicFlow Analog はそれぞれ独立リポジトリでバージョン・README・CI を管理する。
 
 ---
 
 ## 4. 段階的開発フェーズ
 
-常に実用可能な成果物を手元に残しながら技術資産を次フェーズへ継承するため、以下の順序で進める。
+常に実用可能な成果物を手元に残しながら技術資産を次フェーズへ継承するため、以下の順序・並行方針で進める。
 
 1. **Phase 1 — LogicFlow 本体 安定化（現在）**
    - バグ修正・操作性改善・テスト拡充を継続し、`v1.0` 相当の完成度を目指す。
    - `src/core/` と `src/canvas/` の責務分離を維持する。
+   - （オプション検証）対象 FPGA ファミリ確認後、ボードプロファイル JSON ＋ `.v`/`.xdc`（または `.ucf`）/`Tcl` 一式エクスポートのプロトタイプを検証する。
 2. **Phase 2 — LogicFlow Visualizer for VSCode 開発**
    - 現行リポジトリを TS モノレポ（`packages/` + `apps/`）へ再編し、`apps/vscode` を追加する。
    - 現行 TS エンジン＋Canvas でリアルタイム RTL プレビュー＆対話シミュレーションを実現する。
    - このフェーズで **RTL 特化コンポーネントカタログ** と **大規模 RTL 自動レイアウト** を実戦投入して洗練する。
-3. **Phase 3 — LogicFlow Power Simulator 開発（長期）**
-   - 別リポジトリにて Pure Rust の SV テストベンチ／離散イベントシミュレータ（`#delay`・VCD 出力対応）を CLI エンジンとして構築する。
-   - Phase 2 で鍛えた RTL 可視化 UI を Tauri 経由で接続し、**波形シーク × 回路図タイムトラベル** を実現する。
-   - 成熟した Rust コアは WASM 経由で VSCode 拡張（Phase 2）の裏側へも段階的に統合可能とする。
+3. **Phase 2.5（独立トラック可） — LogicFlow Analog Stage 1（美しい回路図エディタ）**
+   - シミュレーション機能を含めない軽量・高品質な回路図エディタ（JIS/IEEE 記号・自動直交配線・SVG/PNG・CircuiTikZ/Typst `zap` 出力）として独立リポジトリで先行構築し、研究室・講義資料作成の実務投入を行う。
+4. **Phase 3 — LogicFlow Power Simulator 開発 ＆ Analog Stage 2〜3（長期）**
+   - 別リポジトリにて Pure Rust の SV テストベンチ／離散イベントシミュレータ（`#delay`・VCD 出力対応）を CLI エンジンとして構築し、Tauri 経由で **波形シーク × 回路図タイムトラベル** を実現する。
+   - 並行して（または Rust 基盤の知見を活かしつつ）`LogicFlow Analog` に軽量 MNA リアルタイム解析（Stage 2）を搭載し、最終的にデジタル混在・本格 SPICE バックエンド連携（Stage 3）へ拡張する。
