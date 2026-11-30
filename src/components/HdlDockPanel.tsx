@@ -169,6 +169,7 @@ function highlightHdlLine(line: string): React.ReactNode[] {
 
 interface HdlDockPanelProps {
   circuit: CircuitDocument;
+  activeCircuitId?: string;
   circuits: Record<string, CircuitDocument>;
   hdlProject?: HdlProjectBundle;
   dock: HdlDockPosition;
@@ -190,6 +191,7 @@ interface HdlDockPanelProps {
 
 export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
   circuit,
+  activeCircuitId,
   circuits,
   hdlProject,
   dock,
@@ -487,9 +489,19 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
   };
 
   const style: React.CSSProperties = dock === 'bottom' ? { height: dockSize } : { width: dockSize };
+  const isDetachedFromActiveTab = Boolean(
+    activeCircuitId &&
+    (scope === 'project' && hdlProject
+      ? !hdlProject.moduleCircuitIds.includes(activeCircuitId)
+      : activeCircuitId !== circuit.id),
+  );
 
   return (
-    <section className={`hdl-dock-panel dock-${dock}`} style={style} aria-label="HDLソースパネル">
+    <section
+      className={`hdl-dock-panel dock-${dock} ${isDetachedFromActiveTab ? 'hdl-detached' : ''}`}
+      style={style}
+      aria-label="HDLソースパネル"
+    >
       <div
         className={`hdl-resize-handle handle-${dock}`}
         onMouseDown={startResize}
@@ -503,9 +515,15 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
       <div className="hdl-dock-header">
         <div className="hdl-dock-title-group">
           {scope === 'project' ? (
-            <FolderGit2 size={14} className="accent-blue" />
+            <FolderGit2
+              size={14}
+              className={isDetachedFromActiveTab ? 'accent-amber' : 'accent-blue'}
+            />
           ) : (
-            <FileCode2 size={14} className="accent-blue" />
+            <FileCode2
+              size={14}
+              className={isDetachedFromActiveTab ? 'accent-amber' : 'accent-blue'}
+            />
           )}
           <span className="hdl-dock-name">
             {scope === 'project' && hdlProject ? hdlProject.name : circuit.name}
@@ -514,6 +532,17 @@ export const HdlDockPanel: React.FC<HdlDockPanelProps> = ({
             <span className="hdl-file-chip">{circuit.hdlFileName}</span>
           )}
           <span className="hdl-line-badge">{lines.length} 行</span>
+
+          {isDetachedFromActiveTab && (
+            <button
+              className="hdl-detached-badge"
+              onClick={() => onOpenCircuitTab(circuit.id)}
+              title={`現在開いている回路タブはこのHDLソースと別のモジュールです。クリックすると "${circuit.name}" の回路タブへ移動します`}
+            >
+              <ExternalLink size={11} />
+              別タブ参照中 · {circuit.name} へ移動
+            </button>
+          )}
 
           {circuit.hdlDiverged && (
             <span

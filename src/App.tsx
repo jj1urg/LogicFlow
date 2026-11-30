@@ -858,6 +858,7 @@ export const App: React.FC = () => {
           {hdlSourceCircuitId && project.circuits[hdlSourceCircuitId] && (
             <HdlDockPanel
               circuit={project.circuits[hdlSourceCircuitId]}
+              activeCircuitId={activeCircuitId}
               circuits={project.circuits}
               hdlProject={
                 project.circuits[hdlSourceCircuitId].hdlProjectId

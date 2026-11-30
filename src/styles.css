@@ -85,6 +85,14 @@ body,
   color: var(--accent-green);
 }
 
+.accent-blue {
+  color: var(--accent-blue);
+}
+
+.accent-amber {
+  color: var(--accent-amber);
+}
+
 .project-name-input {
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
@@ -314,6 +322,33 @@ body,
   background: var(--accent-amber);
 }
 
+.circuit-tab.hdl-tab {
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.circuit-tab.hdl-tab:hover {
+  color: #e0f2fe;
+  border-color: rgba(56, 189, 248, 0.72);
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.circuit-tab.hdl-tab.active {
+  color: #e0f2fe;
+  border-color: var(--accent-blue);
+  background: rgba(56, 189, 248, 0.22);
+  font-weight: 600;
+}
+
+.circuit-tab.hdl-tab .tab-dot {
+  background: #38bdf8;
+}
+
+.circuit-tab.hdl-tab.active .tab-dot {
+  background: var(--accent-green);
+}
+
 .tab-rename-input {
   width: 112px;
   min-width: 72px;
@@ -489,6 +524,26 @@ body,
 
 .palette-group {
   margin-bottom: 6px;
+}
+
+.palette-hdl-bundles {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+  margin-left: 8px;
+  padding-left: 6px;
+  border-left: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.palette-hdl-sub-group {
+  margin-bottom: 2px;
+}
+
+.palette-divider {
+  border: none;
+  border-top: 1px solid var(--border-strong);
+  margin: 8px 4px 10px;
 }
 
 .palette-cat-btn {
@@ -1461,6 +1516,64 @@ body,
 .hdl-dock-panel.dock-right {
   border-left: 1px solid var(--border-strong);
   height: 100%;
+}
+
+/* Detached state: active circuit tab is a different module from the open HDL editor */
+.hdl-dock-panel.hdl-detached {
+  background: #14121b;
+}
+
+.hdl-dock-panel.hdl-detached.dock-bottom {
+  border-top: 2px solid rgba(245, 158, 11, 0.72);
+}
+
+.hdl-dock-panel.hdl-detached.dock-right {
+  border-left: 2px solid rgba(245, 158, 11, 0.72);
+}
+
+.hdl-dock-panel.hdl-detached .hdl-dock-header {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.15) 0%, #1c1b29 65%);
+  border-bottom-color: rgba(245, 158, 11, 0.35);
+}
+
+.hdl-dock-panel.hdl-detached .hdl-dock-body,
+.hdl-dock-panel.hdl-detached .hdl-editor-gutter,
+.hdl-dock-panel.hdl-detached .hdl-editor-stage,
+.hdl-dock-panel.hdl-detached .hdl-editor-highlight,
+.hdl-dock-panel.hdl-detached .hdl-code-viewer {
+  background: #12101a;
+}
+
+.hdl-dock-panel.hdl-detached .hdl-editor-gutter {
+  border-right-color: rgba(245, 158, 11, 0.2);
+}
+
+.hdl-dock-panel.hdl-detached .hdl-dock-tree {
+  background: #171522;
+  border-right-color: rgba(245, 158, 11, 0.24);
+}
+
+.hdl-detached-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  border-radius: 999px;
+  padding: 1px 8px;
+  cursor: pointer;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
+}
+
+.hdl-detached-badge:hover {
+  background: rgba(245, 158, 11, 0.3);
+  border-color: var(--accent-amber);
+  color: #fef3c7;
 }
 
 .hdl-resize-handle {
@@ -3301,6 +3414,15 @@ body,
   background: rgba(56, 189, 248, 0.14);
 }
 
+.app-shell.touch-ui .hdl-dock-panel.hdl-detached .hdl-resize-handle.handle-bottom {
+  background: #1f1b24;
+  border-bottom-color: rgba(245, 158, 11, 0.32);
+}
+
+.app-shell.touch-ui .hdl-dock-panel.hdl-detached .hdl-resize-handle.handle-bottom .hdl-resize-grip {
+  background: rgba(245, 158, 11, 0.65);
+}
+
 .app-shell.touch-ui .hdl-resize-handle.handle-bottom .hdl-resize-grip {
   display: block;
   width: 38px;
@@ -3364,6 +3486,14 @@ body,
     gap: 6px;
     padding-top: 5px;
     border-top: 1px solid var(--border);
+  }
+
+  .tabs-actions > :first-child {
+    margin-left: auto;
+  }
+
+  .tabs-actions .mini-btn {
+    flex-shrink: 0;
   }
 }
 

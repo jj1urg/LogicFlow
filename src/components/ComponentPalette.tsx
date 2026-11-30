@@ -131,12 +131,35 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
     return set;
   }, [project.hdlProjects]);
 
-  // Standalone custom modules (NEVER include external stubs!)
-  const standaloneModules = useMemo(() => {
+  // Standalone custom modules split by HDL vs schematic (NEVER include external stubs!)
+  const standaloneHdlModules = useMemo(() => {
     return Object.values(project.circuits).filter(
-      (c) => !c.isStub && !bundledCircuitIds.has(c.id) && (!q || c.name.toLowerCase().includes(q)),
+      (c) =>
+        !c.isStub &&
+        !bundledCircuitIds.has(c.id) &&
+        Boolean(c.hdlSource || c.hdlFileSource) &&
+        (!q ||
+          c.name.toLowerCase().includes(q) ||
+          (c.hdlFileName?.toLowerCase().includes(q) ?? false)),
     );
   }, [project.circuits, bundledCircuitIds, q]);
+
+  const standaloneSchematicModules = useMemo(() => {
+    return Object.values(project.circuits).filter(
+      (c) =>
+        !c.isStub &&
+        !bundledCircuitIds.has(c.id) &&
+        !(c.hdlSource || c.hdlFileSource) &&
+        (!q || c.name.toLowerCase().includes(q)),
+    );
+  }, [project.circuits, bundledCircuitIds, q]);
+
+  const totalHdlModuleCount = useMemo(
+    () =>
+      hdlProjectBundles.reduce((sum, entry) => sum + entry.modules.length, 0) +
+      standaloneHdlModules.length,
+    [hdlProjectBundles, standaloneHdlModules],
+  );
 
   const totalNonStubs = useMemo(
     () => Object.values(project.circuits).filter((c) => !c.isStub).length,
@@ -492,96 +515,126 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
       </div>
 
       <div className="palette-scroll">
-        {/* HDL Project Bundles (multi-file / multi-module unified source groups + hierarchy tree!) */}
-        {hdlProjectBundles.map(({ bundle, modules, tree }) => {
-          const catKey = `hdlproj:${bundle.id}`;
-          const mode = q ? 'list' : (projViewMode[bundle.id] ?? 'tree');
-          return (
-            <div key={bundle.id} className="palette-group hdl-proj-group">
-              <div className="palette-cat-row">
-                <button className="palette-cat-btn" onClick={() => toggleCat(catKey)}>
-                  {collapsed[catKey] ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-                  <FolderGit2 size={13} className="accent-blue" />
-                  <span className="palette-proj-title" title={`HDLプロジェクト: ${bundle.name}`}>
-                    {bundle.name}
-                  </span>
-                  <span className="palette-proj-meta">
-                    {bundle.files.length}F · {modules.length}M
-                  </span>
-                </button>
-                <div className="palette-proj-actions">
-                  <button
-                    className={`palette-act-btn ${mode === 'tree' ? 'active-tree-btn' : ''}`}
-                    onClick={() =>
-                      setProjViewMode((prev) => ({
-                        ...prev,
-                        [bundle.id]: mode === 'tree' ? 'list' : 'tree',
-                      }))
-                    }
-                    title={mode === 'tree' ? 'フラット一覧に切替' : 'モジュール階層ツリーに切替'}
-                  >
-                    {mode === 'tree' ? <GitFork size={11} /> : <List size={11} />}
-                  </button>
-                  <button
-                    className="palette-act-btn"
-                    onClick={() => onOpenHdlSource(bundle.topCircuitId)}
-                    title="このHDLプロジェクトのソース一覧を開く"
-                  >
-                    <FileCode2 size={11} />
-                  </button>
-                  {!editLocked && (
-                    <button
-                      className="palette-act-btn danger"
-                      onClick={() => onDeleteHdlProject(bundle.id)}
-                      title={`HDLプロジェクト "${bundle.name}" をまとめて削除`}
-                    >
-                      <Trash2 size={11} />
-                    </button>
-                  )}
-                </div>
-              </div>
-              {!collapsed[catKey] &&
-                (mode === 'tree' && tree.root ? (
-                  <div className="mod-tree-container">
-                    {renderTreeNode(tree.root, bundle.id, 0)}
-                    {tree.orphans.length > 0 && (
-                      <div className="mod-tree-orphans">
-                        <div className="mod-tree-orphan-hdr">
-                          トップ外のモジュール ({tree.orphans.length})
-                        </div>
-                        {tree.orphans.map((o) => renderTreeNode(o, bundle.id, 0))}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="palette-items">
-                    {modules.map((c) =>
-                      renderModuleRow(c, {
-                        hdlProjectId: bundle.id,
-                        isTop: c.id === bundle.topCircuitId,
-                      }),
-                    )}
-                  </div>
-                ))}
-            </div>
-          );
-        })}
-
-        {/* Standalone Custom Modules (stubs strictly excluded!) */}
-        {standaloneModules.length > 0 && (
-          <div className="palette-group">
-            <button className="palette-cat-btn" onClick={() => toggleCat('modules')}>
-              {collapsed['modules'] ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-              <Layers size={13} className="accent-green" />
-              <span>カスタムモジュール ({standaloneModules.length})</span>
+        {/* Custom HDL Modules Category (HDL project bundles + standalone HDL circuits) */}
+        {totalHdlModuleCount > 0 && (
+          <div className="palette-group palette-hdl-section">
+            <button className="palette-cat-btn" onClick={() => toggleCat('hdl_modules')}>
+              {collapsed['hdl_modules'] ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+              <FileCode2 size={13} className="accent-blue" />
+              <span>カスタムHDLモジュール ({totalHdlModuleCount})</span>
             </button>
-            {!collapsed['modules'] && (
-              <div className="palette-items">
-                {standaloneModules.map((c) => renderModuleRow(c))}
+            {!collapsed['hdl_modules'] && (
+              <div className="palette-hdl-bundles">
+                {hdlProjectBundles.map(({ bundle, modules, tree }) => {
+                  const catKey = `hdlproj:${bundle.id}`;
+                  const mode = q ? 'list' : (projViewMode[bundle.id] ?? 'tree');
+                  return (
+                    <div key={bundle.id} className="palette-hdl-sub-group hdl-proj-group">
+                      <div className="palette-cat-row">
+                        <button className="palette-cat-btn" onClick={() => toggleCat(catKey)}>
+                          {collapsed[catKey] ? (
+                            <ChevronRight size={13} />
+                          ) : (
+                            <ChevronDown size={13} />
+                          )}
+                          <FolderGit2 size={12} className="accent-blue" />
+                          <span
+                            className="palette-proj-title"
+                            title={`HDLプロジェクト: ${bundle.name}`}
+                          >
+                            {bundle.name}
+                          </span>
+                          <span className="palette-proj-meta">
+                            {bundle.files.length}F · {modules.length}M
+                          </span>
+                        </button>
+                        <div className="palette-proj-actions">
+                          <button
+                            className={`palette-act-btn ${mode === 'tree' ? 'active-tree-btn' : ''}`}
+                            onClick={() =>
+                              setProjViewMode((prev) => ({
+                                ...prev,
+                                [bundle.id]: mode === 'tree' ? 'list' : 'tree',
+                              }))
+                            }
+                            title={
+                              mode === 'tree' ? 'フラット一覧に切替' : 'モジュール階層ツリーに切替'
+                            }
+                          >
+                            {mode === 'tree' ? <GitFork size={11} /> : <List size={11} />}
+                          </button>
+                          <button
+                            className="palette-act-btn"
+                            onClick={() => onOpenHdlSource(bundle.topCircuitId)}
+                            title="このHDLプロジェクトのソース一覧を開く"
+                          >
+                            <FileCode2 size={11} />
+                          </button>
+                          {!editLocked && (
+                            <button
+                              className="palette-act-btn danger"
+                              onClick={() => onDeleteHdlProject(bundle.id)}
+                              title={`HDLプロジェクト "${bundle.name}" をまとめて削除`}
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {!collapsed[catKey] &&
+                        (mode === 'tree' && tree.root ? (
+                          <div className="mod-tree-container">
+                            {renderTreeNode(tree.root, bundle.id, 0)}
+                            {tree.orphans.length > 0 && (
+                              <div className="mod-tree-orphans">
+                                <div className="mod-tree-orphan-hdr">
+                                  トップ外のモジュール ({tree.orphans.length})
+                                </div>
+                                {tree.orphans.map((o) => renderTreeNode(o, bundle.id, 0))}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="palette-items">
+                            {modules.map((c) =>
+                              renderModuleRow(c, {
+                                hdlProjectId: bundle.id,
+                                isTop: c.id === bundle.topCircuitId,
+                              }),
+                            )}
+                          </div>
+                        ))}
+                    </div>
+                  );
+                })}
+                {standaloneHdlModules.length > 0 && (
+                  <div className="palette-items">
+                    {standaloneHdlModules.map((c) => renderModuleRow(c))}
+                  </div>
+                )}
               </div>
             )}
           </div>
         )}
+
+        {/* Standalone Custom Schematic Modules (stubs strictly excluded!) */}
+        {standaloneSchematicModules.length > 0 && (
+          <div className="palette-group">
+            <button className="palette-cat-btn" onClick={() => toggleCat('modules')}>
+              {collapsed['modules'] ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+              <Layers size={13} className="accent-green" />
+              <span>カスタムモジュール ({standaloneSchematicModules.length})</span>
+            </button>
+            {!collapsed['modules'] && (
+              <div className="palette-items">
+                {standaloneSchematicModules.map((c) => renderModuleRow(c))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {(totalHdlModuleCount > 0 || standaloneSchematicModules.length > 0) &&
+          grouped.length > 0 && <hr className="palette-divider" />}
 
         {grouped.map(({ cat, label, items }) => (
           <div key={cat} className="palette-group">

@@ -331,6 +331,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           {circuits.map((c) => {
             const active = c.id === project.activeCircuitId;
+            const hasHdl = Boolean(c.hdlSource || c.hdlFileSource);
             const isDragging = dragTabId === c.id;
             const isEditing = editingTabId === c.id;
             const isDropBefore = dropHint?.targetId === c.id && dropHint.position === 'before';
@@ -338,7 +339,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             return (
               <div
                 key={c.id}
-                className={`circuit-tab ${active ? 'active' : ''} ${c.isStub ? 'stub' : ''} ${isDragging ? 'dragging-tab' : ''} ${isDropBefore ? 'drop-before' : ''} ${isDropAfter ? 'drop-after' : ''}`}
+                className={`circuit-tab ${active ? 'active' : ''} ${hasHdl ? 'hdl-tab' : ''} ${c.isStub ? 'stub' : ''} ${isDragging ? 'dragging-tab' : ''} ${isDropBefore ? 'drop-before' : ''} ${isDropAfter ? 'drop-after' : ''}`}
                 draggable={circuits.length > 1 && !isEditing}
                 onDragStart={(e) => {
                   if (isEditing) {
