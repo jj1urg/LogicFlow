@@ -625,9 +625,11 @@ export const App: React.FC = () => {
         project={project}
         simActive={simActive}
         manualSimRunning={manualSimRunning}
+        editLocked={editLocked}
         canUndo={store.canUndo}
         canRedo={store.canRedo}
         onRenameProject={store.renameProject}
+        onRenameCircuit={store.renameCircuit}
         onSelectCircuit={store.setActiveCircuit}
         onNewCircuit={() => store.createNewCircuit()}
         onNewHdlCircuit={handleNewHdlCircuit}
@@ -694,6 +696,7 @@ export const App: React.FC = () => {
             onTouchDropGate={handleTouchDropGate}
             onDragEndGate={handleEndDragGate}
             onOpenCircuit={store.setActiveCircuit}
+            onRenameModule={store.renameCircuit}
             onOpenHdlSource={(cid) => setHdlSourceCircuitId(cid)}
             onDeleteModule={(cid) => {
               if (hdlSourceCircuitId === cid) setHdlSourceCircuitId(null);

@@ -446,11 +446,29 @@ export function useProjectStore() {
     (circuitId: string, name: string) => {
       const trimmed = name.trim();
       if (!trimmed) return;
+      const current = project.circuits[circuitId];
+      if (!current || current.name === trimmed) return;
+      const oldName = current.name;
       mutateProject((d) => {
-        if (d.circuits[circuitId]) d.circuits[circuitId].name = trimmed;
+        const target = d.circuits[circuitId];
+        if (!target) return;
+        target.name = trimmed;
+        // Keep placed SUBCIRCUIT instances in sync when they still use the default module name
+        for (const circ of Object.values(d.circuits)) {
+          for (const g of circ.gates) {
+            if (
+              g.type === 'SUBCIRCUIT' &&
+              g.props.subcircuitId === circuitId &&
+              (!g.label || g.label === oldName)
+            ) {
+              g.label = trimmed;
+            }
+          }
+        }
       });
+      showToast(`モジュール名を "${trimmed}" に変更しました`);
     },
-    [mutateProject],
+    [mutateProject, project.circuits, showToast],
   );
 
   /** Purely close a circuit tab (keeps module definition in project/palette; allows 0 open tabs) */

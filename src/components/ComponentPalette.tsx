@@ -9,6 +9,7 @@ import {
   Layers,
   List,
   PanelLeft,
+  Pencil,
   Search,
   Star,
   Trash2,
@@ -33,6 +34,7 @@ interface ComponentPaletteProps {
   onTouchDropGate?: (payload: DragGatePayload, clientX: number, clientY: number) => void;
   onDragEndGate: () => void;
   onOpenCircuit: (circuitId: string) => void;
+  onRenameModule: (circuitId: string, name: string) => void;
   onOpenHdlSource: (circuitId: string) => void;
   onDeleteModule: (circuitId: string) => void;
   onDeleteHdlProject: (hdlProjectId: string) => void;
@@ -69,6 +71,7 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
   onTouchDropGate,
   onDragEndGate,
   onOpenCircuit,
+  onRenameModule,
   onOpenHdlSource,
   onDeleteModule,
   onDeleteHdlProject,
@@ -319,6 +322,18 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
           >
             <ExternalLink size={11} />
           </button>
+          {!editLocked && (
+            <button
+              className="palette-act-btn"
+              onClick={() => {
+                const next = window.prompt('新しいモジュール名を入力してください:', c.name);
+                if (next !== null && next.trim()) onRenameModule(c.id, next.trim());
+              }}
+              title="モジュール名を変更"
+            >
+              <Pencil size={11} />
+            </button>
+          )}
           {hasHdl && (
             <button
               className="palette-act-btn"
@@ -398,6 +413,19 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
                 title="トップモジュールに指定"
               >
                 <Star size={10} />
+              </button>
+            )}
+            {!editLocked && (
+              <button
+                className="palette-act-btn"
+                onClick={() => {
+                  const curName = project.circuits[node.circuitId]?.name ?? node.moduleName;
+                  const next = window.prompt('新しいモジュール名を入力してください:', curName);
+                  if (next !== null && next.trim()) onRenameModule(node.circuitId, next.trim());
+                }}
+                title="モジュール名を変更"
+              >
+                <Pencil size={10} />
               </button>
             )}
             {node.hasHdl && (

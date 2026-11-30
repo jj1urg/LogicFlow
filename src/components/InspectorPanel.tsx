@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   ChevronDown,
@@ -883,13 +883,43 @@ const CircuitInspector: React.FC<{
   onOpenHdlSource: () => void;
 }> = ({ circuit, snapshot, simActive, onRename, onOpenSymbolEditor, onOpenHdlSource }) => {
   const hasHdl = Boolean(circuit.hdlSource || circuit.hdlFileSource);
+  const [draftName, setDraftName] = useState(circuit.name);
+
+  useEffect(() => {
+    setDraftName(circuit.name);
+  }, [circuit.id, circuit.name]);
+
+  const commitName = () => {
+    const trimmed = draftName.trim();
+    if (!trimmed) {
+      setDraftName(circuit.name);
+      return;
+    }
+    if (trimmed !== circuit.name) {
+      onRename(trimmed);
+    }
+  };
+
   return (
     <>
       <div className="inspector-section">
         <div className="section-title">現在の回路 / モジュール</div>
         <div className="field-row">
-          <label>回路名</label>
-          <input value={circuit.name} onChange={(e) => onRename(e.target.value)} />
+          <label>モジュール名</label>
+          <input
+            value={draftName}
+            onChange={(e) => setDraftName(e.target.value)}
+            onBlur={commitName}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.currentTarget.blur();
+              } else if (e.key === 'Escape') {
+                setDraftName(circuit.name);
+                e.currentTarget.blur();
+              }
+            }}
+            placeholder="モジュール名を入力"
+          />
         </div>
         <div className="stats-grid">
           <div className="stat-box">

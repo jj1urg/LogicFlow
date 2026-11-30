@@ -31,9 +31,11 @@ interface TopBarProps {
   project: ProjectDocument;
   simActive: boolean;
   manualSimRunning: boolean;
+  editLocked: boolean;
   canUndo: boolean;
   canRedo: boolean;
   onRenameProject: (name: string) => void;
+  onRenameCircuit: (circuitId: string, name: string) => void;
   onSelectCircuit: (id: string) => void;
   onNewCircuit: () => void;
   onNewHdlCircuit: () => void;
@@ -67,9 +69,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   project,
   simActive,
   manualSimRunning,
+  editLocked,
   canUndo,
   canRedo,
   onRenameProject,
+  onRenameCircuit,
   onSelectCircuit,
   onNewCircuit,
   onNewHdlCircuit,
@@ -101,10 +105,20 @@ export const TopBar: React.FC<TopBarProps> = ({
   const openFileRef = useRef<HTMLInputElement>(null);
   const importModRef = useRef<HTMLInputElement>(null);
   const [dragTabId, setDragTabId] = useState<string | null>(null);
+  const [editingTabId, setEditingTabId] = useState<string | null>(null);
+  const [editingTabName, setEditingTabName] = useState('');
   const [dropHint, setDropHint] = useState<{
     targetId: string;
     position: 'before' | 'after';
   } | null>(null);
+
+  const commitTabRename = (circuitId: string) => {
+    const trimmed = editingTabName.trim();
+    setEditingTabId(null);
+    if (trimmed) {
+      onRenameCircuit(circuitId, trimmed);
+    }
+  };
   const { settings } = project;
   const openIds = resolveOpenTabIds(project);
   const circuits = openIds.map((id) => project.circuits[id]);
@@ -318,14 +332,19 @@ export const TopBar: React.FC<TopBarProps> = ({
           {circuits.map((c) => {
             const active = c.id === project.activeCircuitId;
             const isDragging = dragTabId === c.id;
+            const isEditing = editingTabId === c.id;
             const isDropBefore = dropHint?.targetId === c.id && dropHint.position === 'before';
             const isDropAfter = dropHint?.targetId === c.id && dropHint.position === 'after';
             return (
               <div
                 key={c.id}
                 className={`circuit-tab ${active ? 'active' : ''} ${c.isStub ? 'stub' : ''} ${isDragging ? 'dragging-tab' : ''} ${isDropBefore ? 'drop-before' : ''} ${isDropAfter ? 'drop-after' : ''}`}
-                draggable={circuits.length > 1}
+                draggable={circuits.length > 1 && !isEditing}
                 onDragStart={(e) => {
+                  if (isEditing) {
+                    e.preventDefault();
+                    return;
+                  }
                   e.dataTransfer.setData('application/logicflow-tab', c.id);
                   e.dataTransfer.effectAllowed = 'move';
                   setDragTabId(c.id);
@@ -359,11 +378,45 @@ export const TopBar: React.FC<TopBarProps> = ({
                   setDragTabId(null);
                   setDropHint(null);
                 }}
-                onClick={() => onSelectCircuit(c.id)}
-                title={circuits.length > 1 ? `${c.name}（ドラッグでタブの順番を入れ替え）` : c.name}
+                onClick={() => {
+                  if (!isEditing) onSelectCircuit(c.id);
+                }}
+                onDoubleClick={(e) => {
+                  if (editLocked || c.isStub) return;
+                  e.stopPropagation();
+                  setEditingTabId(c.id);
+                  setEditingTabName(c.name);
+                }}
+                title={
+                  editLocked || c.isStub
+                    ? c.name
+                    : circuits.length > 1
+                      ? `${c.name}（ダブルクリックで名前変更 / ドラッグで順番入替）`
+                      : `${c.name}（ダブルクリックで名前変更）`
+                }
               >
                 <span className="tab-dot" />
-                <span className="tab-name">{c.name}</span>
+                {isEditing ? (
+                  <input
+                    className="tab-rename-input"
+                    value={editingTabName}
+                    autoFocus
+                    onFocus={(e) => e.currentTarget.select()}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => setEditingTabName(e.target.value)}
+                    onBlur={() => commitTabRename(c.id)}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Enter') {
+                        commitTabRename(c.id);
+                      } else if (e.key === 'Escape') {
+                        setEditingTabId(null);
+                      }
+                    }}
+                  />
+                ) : (
+                  <span className="tab-name">{c.name}</span>
+                )}
                 <button
                   className="tab-close"
                   onClick={(e) => {
