@@ -265,7 +265,17 @@ export const GATE_CATALOG: Record<GateType, GateCatalogEntry> = {
     name: 'トライステートバッファ',
     shortName: 'TRI',
     category: 'gates',
-    description: 'EN=0 のときハイインピーダンス (Z) を出力',
+    description: 'EN 無効時にハイインピーダンス (Z)、有効時にそのまま出力（EN 負論理切替可）',
+    defaultWidth: 60,
+    defaultHeight: 48,
+    defaultProps: { bitWidth: 1 },
+  },
+  TRIINV: {
+    type: 'TRIINV',
+    name: 'トライステートインバータ',
+    shortName: '~TRI',
+    category: 'gates',
+    description: 'EN 無効時にハイインピーダンス (Z)、有効時に反転出力（EN 負論理切替可）',
     defaultWidth: 60,
     defaultHeight: 48,
     defaultProps: { bitWidth: 1 },
@@ -921,9 +931,18 @@ export function getGatePins(gate: GateInstance, project?: ProjectDocument): PinD
       ];
 
     case 'TRIBUF':
+    case 'TRIINV':
       return [
         { id: 'in0', name: 'A', dir: 'in', side: 'left', x: -hw, y: 0, bitWidth: bw },
-        { id: 'en', name: 'EN', dir: 'in', side: 'bottom', x: 0, y: hh, bitWidth: 1 },
+        {
+          id: 'en',
+          name: p.enActiveLow ? '~{EN}' : 'EN',
+          dir: 'in',
+          side: 'bottom',
+          x: 0,
+          y: hh,
+          bitWidth: 1,
+        },
         { id: 'out', name: 'Y', dir: 'out', side: 'right', x: hw, y: 0, bitWidth: bw },
       ];
 
@@ -1309,7 +1328,7 @@ const REPLACEMENT_GROUPS: GateType[][] = [
   ['TOGGLE', 'BUTTON', 'CLOCK', 'CONST', 'MODULE_IN'],
   ['LED', 'NUM_DISPLAY', 'SEVEN_SEG', 'MODULE_OUT'],
   ['AND', 'OR', 'NAND', 'NOR', 'XOR', 'XNOR'],
-  ['NOT', 'BUF', 'TRIBUF', 'REDUCE'],
+  ['NOT', 'BUF', 'TRIBUF', 'TRIINV', 'REDUCE'],
   ['MUX', 'DEMUX', 'DECODER', 'PRIORITY_ENCODER'],
   ['HALF_ADDER', 'FULL_ADDER', 'ADDER', 'SUBTRACTOR', 'MULTIPLIER', 'SHIFTER', 'COMPARATOR'],
   ['D_FF', 'REGISTER', 'D_LATCH', 'SR_LATCH', 'JK_FF', 'T_FF', 'COUNTER', 'SHIFT_REG'],
@@ -1388,6 +1407,9 @@ export function buildReplacementGate(
   }
   if (oldProps.signed !== undefined && ['COMPARATOR', 'MULTIPLIER'].includes(newType)) {
     nextProps.signed = oldProps.signed;
+  }
+  if (oldProps.enActiveLow !== undefined && (newType === 'TRIBUF' || newType === 'TRIINV')) {
+    nextProps.enActiveLow = oldProps.enActiveLow;
   }
   if (oldProps.hasEnable !== undefined && ['D_FF', 'REGISTER'].includes(newType)) {
     nextProps.hasEnable = oldProps.hasEnable;

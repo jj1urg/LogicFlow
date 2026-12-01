@@ -6,6 +6,20 @@
 
 ---
 
+## 2026-12-02 — v0.25-r0.0 トライステートインバータ (`TRIINV`) 追加 ＆ `TRIBUF`/`TRIINV` の EN 負論理切替対応
+
+### 実施内容
+
+- **トライステートインバータ (`TRIINV`) を独立コンポーネントとして追加** (`src/core/types.ts`, `src/core/catalog.ts`, `src/core/simulator.ts`, `src/canvas/renderer.ts`, `src/components/InspectorPanel.tsx`):
+  - 基本論理ゲートカテゴリに `TRIINV`（トライステートインバータ、任意ビット幅対応）を追加し、`NOT` / `BUF` / `TRIBUF` / `TRIINV` 間で配線を維持したドラッグ／メニュー差し替えに対応しました。
+  - Canvas 描画では出力側反転バブル `○`＋`Z` 表記＋制御入力線を備え、無効時 (`Z`) は接続先バス状態によらず常に Hi-Z 青色表示を維持します。
+- **`TRIBUF` / `TRIINV` 双方へイネーブル負論理 (`enActiveLow` / `~{EN}`) プロパティを追加**:
+  - インスペクタから「アクティブハイ (`EN = 1` で出力) / アクティブロー (`EN_n = 0` で出力)」を切り替え可能にし、負論理設定時は `EN` 側の反転バブル描画・ピン名 `~{EN}`（上線付き）・差し替え時の極性引継ぎに対応しました。
+- **Verilog-2001 インポート／エクスポート対応** (`src/core/hdl.ts`):
+  - `exportVerilog` で `TRIBUF` / `TRIINV` および `enActiveLow` の全 4 パターン（`assign y = (~(en)) ? (~(a)) : 4'bzzzz;` 等）を純粋 Verilog-2001 形式で出力するようにし、インポート時の `en_n ? 1'bz : data` 構文も余分な `NOT` ゲートを挟まず直接 `TRIBUF (enActiveLow: true)` として合成するよう最適化しました。
+- **テスト・ドキュメント更新** (`tests/logic_correctness.test.ts`, `tests/verilog_export.test.ts`, `docs/features.md`):
+  - `TRIBUF`/`TRIINV` × 正論理/負論理の 4 値真理値表・差し替えプロパティ維持・Verilog-2001 エクスポート＆再インポート往復検証テストを追加しました。
+
 ## 2026-12-02 — v0.24-r4.0 回転コンポーネントの文字向き自動補正 ＆ ライブ内部ポップアップ初回入力ズレ修正
 
 ### 実施内容

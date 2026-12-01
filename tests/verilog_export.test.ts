@@ -459,4 +459,63 @@ describe('Verilog-2001 (Xilinx ISE 14.7 / XC3S50AN compatible) Export', () => {
     expect(verilog).toContain('// CLOCK clk');
     expect(verilog).toContain('// LED led');
   });
+
+  it('exports TRIBUF and TRIINV with active-high and active-low EN to Verilog-2001 and roundtrips identically', () => {
+    const circ: CircuitDocument = {
+      id: 'c_tri_exp',
+      name: 'TriExport',
+      gates: [
+        g('in_a', 'MODULE_IN', 'a', { bitWidth: 4 }, 0, 0),
+        g('in_en', 'MODULE_IN', 'en', { bitWidth: 1 }, 0, 80),
+        g('tb_ah', 'TRIBUF', 'u_tb_ah', { bitWidth: 4 }, 200, 0),
+        g('tb_al', 'TRIBUF', 'u_tb_al', { bitWidth: 4, enActiveLow: true }, 200, 80),
+        g('ti_ah', 'TRIINV', 'u_ti_ah', { bitWidth: 4 }, 200, 160),
+        g('ti_al', 'TRIINV', 'u_ti_al', { bitWidth: 4, enActiveLow: true }, 200, 240),
+        g('o_tb_ah', 'MODULE_OUT', 'y_tb_ah', { bitWidth: 4 }, 400, 0),
+        g('o_tb_al', 'MODULE_OUT', 'y_tb_al', { bitWidth: 4 }, 400, 80),
+        g('o_ti_ah', 'MODULE_OUT', 'y_ti_ah', { bitWidth: 4 }, 400, 160),
+        g('o_ti_al', 'MODULE_OUT', 'y_ti_al', { bitWidth: 4 }, 400, 240),
+      ],
+      wires: [
+        w('w1', 'in_a', 'out', 'tb_ah', 'in0'),
+        w('w2', 'in_en', 'out', 'tb_ah', 'en'),
+        w('w3', 'tb_ah', 'out', 'o_tb_ah', 'in'),
+        w('w4', 'in_a', 'out', 'tb_al', 'in0'),
+        w('w5', 'in_en', 'out', 'tb_al', 'en'),
+        w('w6', 'tb_al', 'out', 'o_tb_al', 'in'),
+        w('w7', 'in_a', 'out', 'ti_ah', 'in0'),
+        w('w8', 'in_en', 'out', 'ti_ah', 'en'),
+        w('w9', 'ti_ah', 'out', 'o_ti_ah', 'in'),
+        w('w10', 'in_a', 'out', 'ti_al', 'in0'),
+        w('w11', 'in_en', 'out', 'ti_al', 'en'),
+        w('w12', 'ti_al', 'out', 'o_ti_al', 'in'),
+      ],
+    };
+
+    const proj = makeProject([circ], 'c_tri_exp');
+    const verilog = exportVerilog(proj, 'c_tri_exp');
+    assertStrictVerilog2001(verilog);
+
+    expect(verilog).toContain("assign y_tb_ah = en ? a : 4'bzzzz;");
+    expect(verilog).toContain("assign y_tb_al = (~(en)) ? a : 4'bzzzz;");
+    expect(verilog).toContain("assign y_ti_ah = en ? (~(a)) : 4'bzzzz;");
+    expect(verilog).toContain("assign y_ti_al = (~(en)) ? (~(a)) : 4'bzzzz;");
+
+    // Re-import exported Verilog and verify exact 4-state functional equivalence
+    const reimp = importVerilogToCircuits(verilog);
+    const reProj = makeProject(reimp.circuits, reimp.topCircuitId);
+    for (const enVal of [0, 1]) {
+      const inputs = { a: fromInt(0x6, 4), en: fromInt(enVal, 1) };
+      const origOut = stepSeqByPortNames(proj, 'c_tri_exp', createEmptySequentialState(), inputs);
+      const reOut = stepSeqByPortNames(
+        reProj,
+        reimp.topCircuitId,
+        createEmptySequentialState(),
+        inputs,
+      );
+      for (const k of ['y_tb_ah', 'y_tb_al', 'y_ti_ah', 'y_ti_al']) {
+        expect(reOut[k].bits).toEqual(origOut[k].bits);
+      }
+    }
+  });
 });

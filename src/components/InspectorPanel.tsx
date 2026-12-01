@@ -348,6 +348,7 @@ const GateInspector: React.FC<{
     'XNOR',
     'BUF',
     'TRIBUF',
+    'TRIINV',
     'REDUCE',
     'MUX',
     'DEMUX',
@@ -729,6 +730,19 @@ const GateInspector: React.FC<{
             >
               <option value="right">右シフト (MSB→LSB)</option>
               <option value="left">左シフト (LSB→MSB)</option>
+            </select>
+          </div>
+        )}
+
+        {(gate.type === 'TRIBUF' || gate.type === 'TRIINV') && (
+          <div className="field-row">
+            <label>イネーブル極性 (EN)</label>
+            <select
+              value={p.enActiveLow ? 'low' : 'high'}
+              onChange={(e) => onUpdate({}, { enActiveLow: e.target.value === 'low' })}
+            >
+              <option value="high">アクティブハイ (EN = 1 で出力)</option>
+              <option value="low">アクティブロー (EN_n = 0 で出力)</option>
             </select>
           </div>
         )}

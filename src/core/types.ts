@@ -43,6 +43,7 @@ export type GateType =
   | 'XNOR'
   | 'BUF'
   | 'TRIBUF'
+  | 'TRIINV'
   | 'REDUCE'
   // Combinational
   | 'MUX'
@@ -157,6 +158,8 @@ export interface GateProps {
   reduceOp?: 'and' | 'or' | 'xor' | 'nand' | 'nor' | 'xnor';
   /** Shift direction for SHIFT_REG */
   shiftDir?: 'left' | 'right';
+  /** Active-low enable (~{EN}) for TRIBUF / TRIINV (EN=0 enables output, EN=1 drives Hi-Z) */
+  enActiveLow?: boolean;
   /** Active-low reset / clear (~{RST} / ~{CLR}) for sequential gates */
   resetActiveLow?: boolean;
   /** Synchronous reset (clock edge only) instead of async reset */

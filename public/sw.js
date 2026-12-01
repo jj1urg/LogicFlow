@@ -2,7 +2,7 @@
 // - Network-first for HTML navigations so Cloudflare Workers deploys update immediately
 // - Stale-while-revalidate for same-origin static assets for instant offline startup
 
-const CACHE_NAME = 'logicflow-static-v0.24-r4.0';
+const CACHE_NAME = 'logicflow-static-v0.25-r0.0';
 const PRECACHE_URLS = [
   '/',
   '/index.html',

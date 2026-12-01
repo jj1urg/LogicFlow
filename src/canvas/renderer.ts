@@ -880,14 +880,16 @@ function drawGate(
     case 'NOT':
     case 'BUF':
     case 'TRIBUF':
+    case 'TRIINV':
       drawTriangleGate(
         ctx,
         hw,
         hh,
-        gate.type === 'NOT',
-        gate.type === 'TRIBUF',
+        gate.type === 'NOT' || gate.type === 'TRIINV',
+        gate.type === 'TRIBUF' || gate.type === 'TRIINV',
         isSelected,
         effectiveRotation,
+        Boolean(gate.props.enActiveLow),
       );
       break;
     case 'MUX':
@@ -1211,6 +1213,7 @@ function drawTriangleGate(
   triState: boolean,
   selected: boolean,
   rotation: number,
+  enActiveLow = false,
 ) {
   const tipX = inverted ? hw - 9 : hw - 2;
   ctx.beginPath();
@@ -1232,12 +1235,22 @@ function drawTriangleGate(
     ctx.stroke();
   }
   if (triState) {
-    // Line from bottom EN pin to triangle bottom edge
+    // Stem from bottom EN pin to exact bottom hypotenuse of the triangle
+    const edgeY = ((hh - 4) * tipX) / (tipX - (-hw + 2));
     ctx.beginPath();
     ctx.moveTo(0, hh);
-    ctx.lineTo(0, hh * 0.45);
+    ctx.lineTo(0, edgeY);
     ctx.stroke();
-    withUprightText(ctx, -7, 0, rotation, () => {
+    if (enActiveLow) {
+      const br = 3.8;
+      const by = Math.min(hh - 7.5, edgeY + br + 0.5);
+      ctx.beginPath();
+      ctx.arc(0, by, br, 0, Math.PI * 2);
+      ctx.fillStyle = '#1e293b';
+      ctx.fill();
+      ctx.stroke();
+    }
+    withUprightText(ctx, inverted ? -9 : -7, 0, rotation, () => {
       ctx.fillStyle = '#60a5fa';
       ctx.font = '700 8.5px ui-monospace, monospace';
       ctx.textAlign = 'center';

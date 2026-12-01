@@ -659,10 +659,13 @@ export function simulateCompiledCircuit(
         drivePinFn(gate.id, 'out', vecUnary(a, bitBuf));
         break;
       }
-      case 'TRIBUF': {
+      case 'TRIBUF':
+      case 'TRIINV': {
         const a = readPinFn(gate.id, 'in0', bw);
-        const en = readPinFn(gate.id, 'en', 1).bits[0];
-        const triOut = vecTriBuf(a, en);
+        const enRaw = readPinFn(gate.id, 'en', 1).bits[0];
+        const effEn = p.enActiveLow ? bitNot(enRaw) : enRaw;
+        const data = gate.type === 'TRIINV' ? vecUnary(a, bitNot) : a;
+        const triOut = vecTriBuf(data, effEn);
         if (recordSideEffects) gateInternalValues[gate.id] = triOut;
         drivePinFn(gate.id, 'out', triOut);
         break;

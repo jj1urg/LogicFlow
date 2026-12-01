@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { resolvePinDisplayState } from '../src/canvas/renderer';
-import { getGatePins } from '../src/core/catalog';
+import { buildReplacementGate, getGatePins } from '../src/core/catalog';
 import {
   BIT_0,
   BIT_1,
@@ -1558,5 +1558,137 @@ describe('Sequential, Memory, Tunnels & Oscillation Handling', () => {
     expect(display.val?.bits[0]).toBe(BIT_Z);
     expect(display.xCause).toBeUndefined();
     expect(display.netCause).toBe('oscillation');
+  });
+
+  it('simulates TRIINV and active-low EN (~{EN}) on TRIBUF/TRIINV with exact 4-state truth tables and replacement preservation', () => {
+    const circ: CircuitDocument = {
+      id: 'c_tri_variants',
+      name: 'TriVariants',
+      gates: [
+        {
+          id: 'in_a',
+          type: 'MODULE_IN',
+          x: 0,
+          y: 0,
+          rotation: 0,
+          label: 'a',
+          props: { bitWidth: 4 },
+        },
+        {
+          id: 'in_en',
+          type: 'MODULE_IN',
+          x: 0,
+          y: 80,
+          rotation: 0,
+          label: 'en',
+          props: { bitWidth: 1 },
+        },
+        {
+          id: 'tbuf_al',
+          type: 'TRIBUF',
+          x: 180,
+          y: 0,
+          rotation: 0,
+          label: 'TBUF_AL',
+          props: { bitWidth: 4, enActiveLow: true },
+        },
+        {
+          id: 'tinv_ah',
+          type: 'TRIINV',
+          x: 180,
+          y: 80,
+          rotation: 0,
+          label: 'TINV_AH',
+          props: { bitWidth: 4 },
+        },
+        {
+          id: 'tinv_al',
+          type: 'TRIINV',
+          x: 180,
+          y: 160,
+          rotation: 0,
+          label: 'TINV_AL',
+          props: { bitWidth: 4, enActiveLow: true },
+        },
+        {
+          id: 'out_ba',
+          type: 'MODULE_OUT',
+          x: 340,
+          y: 0,
+          rotation: 0,
+          label: 'y_ba',
+          props: { bitWidth: 4 },
+        },
+        {
+          id: 'out_ih',
+          type: 'MODULE_OUT',
+          x: 340,
+          y: 80,
+          rotation: 0,
+          label: 'y_ih',
+          props: { bitWidth: 4 },
+        },
+        {
+          id: 'out_il',
+          type: 'MODULE_OUT',
+          x: 340,
+          y: 160,
+          rotation: 0,
+          label: 'y_il',
+          props: { bitWidth: 4 },
+        },
+      ],
+      wires: [
+        wire('w1', 'in_a', 'out', 'tbuf_al', 'in0'),
+        wire('w2', 'in_en', 'out', 'tbuf_al', 'en'),
+        wire('w3', 'tbuf_al', 'out', 'out_ba', 'in'),
+        wire('w4', 'in_a', 'out', 'tinv_ah', 'in0'),
+        wire('w5', 'in_en', 'out', 'tinv_ah', 'en'),
+        wire('w6', 'tinv_ah', 'out', 'out_ih', 'in'),
+        wire('w7', 'in_a', 'out', 'tinv_al', 'in0'),
+        wire('w8', 'in_en', 'out', 'tinv_al', 'en'),
+        wire('w9', 'tinv_al', 'out', 'out_il', 'in'),
+      ],
+    };
+    const proj = makeProject(circ);
+
+    // Pin names reflect active-low polarity (~{EN}) vs active-high (EN)
+    expect(getGatePins(circ.gates[2], proj).find((p) => p.id === 'en')?.name).toBe('~{EN}');
+    expect(getGatePins(circ.gates[3], proj).find((p) => p.id === 'en')?.name).toBe('EN');
+    expect(getGatePins(circ.gates[4], proj).find((p) => p.id === 'en')?.name).toBe('~{EN}');
+
+    // Swapping TRIBUF <-> TRIINV preserves enActiveLow and bitWidth
+    const swapped = buildReplacementGate(circ.gates[2], 'TRIINV', proj);
+    expect(swapped.type).toBe('TRIINV');
+    expect(swapped.props.bitWidth).toBe(4);
+    expect(swapped.props.enActiveLow).toBe(true);
+
+    // EN = 0: active-low variants drive (0xA and ~0xA = 0x5), active-high TRIINV drives ZZZZ
+    const s0 = simulateCircuit(circ, proj, createEmptySequentialState(), {
+      externalInputs: { in_a: fromInt(0xa, 4), in_en: fromInt(0, 1) },
+    });
+    expect(toUnsignedInt(s0.pinValues['out_ba:in'])).toBe(0xa);
+    expect(toBinString(s0.pinValues['out_ih:in'])).toBe('ZZZZ');
+    expect(toUnsignedInt(s0.pinValues['out_il:in'])).toBe(0x5);
+
+    // EN = 1: active-high TRIINV drives ~0xA = 0x5, active-low variants drive ZZZZ
+    const s1 = simulateCircuit(circ, proj, createEmptySequentialState(), {
+      externalInputs: { in_a: fromInt(0xa, 4), in_en: fromInt(1, 1) },
+    });
+    expect(toBinString(s1.pinValues['out_ba:in'])).toBe('ZZZZ');
+    expect(toUnsignedInt(s1.pinValues['out_ih:in'])).toBe(0x5);
+    expect(toBinString(s1.pinValues['out_il:in'])).toBe('ZZZZ');
+    // Disabled active-low TRIINV (EN=1) reports own driven value as ZZZZ
+    expect(toBinString(s1.pinDrivenValues!['tinv_al:out'])).toBe('ZZZZ');
+
+    // EN = X or Z: all variants drive XXXX
+    for (const badEn of [makeUniform(BIT_X, 1), makeUniform(BIT_Z, 1)]) {
+      const sx = simulateCircuit(circ, proj, createEmptySequentialState(), {
+        externalInputs: { in_a: fromInt(0xa, 4), in_en: badEn },
+      });
+      expect(toBinString(sx.pinValues['out_ba:in'])).toBe('XXXX');
+      expect(toBinString(sx.pinValues['out_ih:in'])).toBe('XXXX');
+      expect(toBinString(sx.pinValues['out_il:in'])).toBe('XXXX');
+    }
   });
 });

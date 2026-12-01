@@ -2496,7 +2496,7 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
     }
     // Active-low tri-state idiom `en_n ? 1'bz : data`
     if (isZLit(truePart)) {
-      const selNet = buildExprGate(`~(${condPart})`, ctx, 1, depth + 1);
+      const selNet = buildExprGate(condPart, ctx, 1, depth + 1);
       const dataNet = buildExprGate(falsePart, ctx, bitWidth, depth + 1);
       const gid = uid('g');
       ctx.gates.push({
@@ -2506,7 +2506,7 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
         y: 0,
         rotation: 0,
         label: 'TRI',
-        props: { bitWidth },
+        props: { bitWidth, enActiveLow: true },
       });
       addNetSink(ctx.netPinMap, dataNet, { gateId: gid, pinId: 'in0' });
       addNetSink(ctx.netPinMap, selNet, { gateId: gid, pinId: 'en' });
@@ -5111,13 +5111,16 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
           bodyLines.push(`  assign ${out} = ${getNet('in0', `${bw}'d0`)};`);
           break;
         }
-        case 'TRIBUF': {
+        case 'TRIBUF':
+        case 'TRIINV': {
           const out = getOutNet('out');
           if (!out) break;
           const bw = g.props.bitWidth ?? 1;
-          bodyLines.push(
-            `  assign ${out} = ${getNet('en', "1'b0")} ? ${getNet('in0', `${bw}'d0`)} : ${bw}'b${'z'.repeat(bw)};`,
-          );
+          const enRaw = getNet('en', "1'b0");
+          const enExpr = g.props.enActiveLow ? `(~(${enRaw}))` : enRaw;
+          const inRaw = getNet('in0', `${bw}'d0`);
+          const dataExpr = g.type === 'TRIINV' ? `(~(${inRaw}))` : inRaw;
+          bodyLines.push(`  assign ${out} = ${enExpr} ? ${dataExpr} : ${bw}'b${'z'.repeat(bw)};`);
           break;
         }
         case 'REDUCE': {
