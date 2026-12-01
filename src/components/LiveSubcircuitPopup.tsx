@@ -115,6 +115,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
 
   const canvasWrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const crumbsRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<Viewport>({ x: 40, y: 40, zoom: 1 });
   const [zoomPct, setZoomPct] = useState(100);
   const [renderTick, setRenderTick] = useState(0);
@@ -194,6 +195,10 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
 
   // Auto-fit ONLY when opening or navigating to a different instance path (never on live signal updates!)
   useEffect(() => {
+    const crumbs = crumbsRef.current;
+    if (crumbs) {
+      crumbs.scrollLeft = crumbs.scrollWidth;
+    }
     if (!resolvedCircuitId) return;
     const id = requestAnimationFrame(() => fitCircuitToPopup());
     return () => cancelAnimationFrame(id);
@@ -712,7 +717,11 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
           };
         }}
         onTouchStart={(e) => {
-          if (e.touches.length !== 1 || (e.target as HTMLElement).closest('button')) return;
+          if (e.touches.length !== 1) return;
+          const target = e.target as HTMLElement;
+          if (target.closest('button')) return;
+          const crumbsEl = target.closest('.live-popup-crumbs') as HTMLElement | null;
+          if (crumbsEl && crumbsEl.scrollWidth > crumbsEl.clientWidth + 1) return;
           dragWinRef.current = {
             startX: e.touches[0].clientX,
             startY: e.touches[0].clientY,
@@ -728,7 +737,17 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
             <span className="live-badge-full">{simActive ? 'LIVE 反映中' : '停止中'}</span>
             <span className="live-badge-short">{simActive ? 'LIVE' : '停止'}</span>
           </span>
-          <div className="live-popup-crumbs" title="パンくずクリックで上位モジュールへ戻る">
+          <div
+            ref={crumbsRef}
+            className="live-popup-crumbs"
+            title="パンくずクリックで上位モジュールへ戻る"
+            onTouchStart={(e) => {
+              const el = e.currentTarget;
+              if (el.scrollWidth > el.clientWidth + 1) {
+                e.stopPropagation();
+              }
+            }}
+          >
             <span className="live-crumb-root">{rootCircuit.name}</span>
             {breadcrumbs.map((crumb, idx) => (
               <React.Fragment key={crumb.gateId}>

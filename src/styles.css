@@ -2850,7 +2850,6 @@ body,
   cursor: move;
   user-select: none;
   -webkit-user-select: none;
-  touch-action: none;
 }
 
 .live-popup-title-row {
@@ -2874,6 +2873,7 @@ body,
 .live-popup-grip {
   color: var(--text-muted);
   flex-shrink: 0;
+  touch-action: none;
 }
 
 .live-popup-badge {
@@ -2885,6 +2885,7 @@ body,
   padding: 2px 7px;
   border-radius: 999px;
   flex-shrink: 0;
+  touch-action: none;
 }
 
 .live-popup-badge.is-live {
@@ -2905,13 +2906,22 @@ body,
   gap: 2px;
   min-width: 0;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+  scrollbar-width: none;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11.5px;
+}
+
+.live-popup-crumbs::-webkit-scrollbar {
+  display: none;
 }
 
 .live-crumb-root {
   color: var(--text-muted);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .live-crumb-sep {
@@ -2929,6 +2939,8 @@ body,
   border-radius: 4px;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
+  touch-action: pan-x;
 }
 
 .live-crumb-btn:hover {
