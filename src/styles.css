@@ -2839,10 +2839,11 @@ body,
 }
 
 .live-popup-header {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: 'title actions close';
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   padding: 6px 10px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-strong);
@@ -2853,11 +2854,21 @@ body,
 }
 
 .live-popup-title-row {
+  grid-area: title;
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
-  flex: 1;
+}
+
+.live-badge-short,
+.live-edit-short {
+  display: none;
+}
+
+.live-popup-close-btn {
+  grid-area: close;
+  flex-shrink: 0;
 }
 
 .live-popup-grip {
@@ -2936,10 +2947,67 @@ body,
 }
 
 .live-popup-actions {
+  grid-area: actions;
   display: flex;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+/* Compact 2-row header when popup width < 450px: keeps top row as an unobstructed move handle */
+.live-popup-window.popup-compact .live-popup-header {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'title close'
+    'actions actions';
+  row-gap: 5px;
+  column-gap: 6px;
+  padding: 6px 8px;
+}
+
+.live-popup-window.popup-compact .live-popup-title-row {
+  min-height: 26px;
+  gap: 5px;
+}
+
+.live-popup-window.popup-compact .live-badge-full,
+.live-popup-window.popup-compact .live-edit-full {
+  display: none;
+}
+
+.live-popup-window.popup-compact .live-badge-short,
+.live-popup-window.popup-compact .live-edit-short {
+  display: inline;
+}
+
+.live-popup-window.popup-compact .live-popup-badge {
+  padding: 2px 6px;
+}
+
+.live-popup-window.popup-compact .live-popup-actions {
+  width: 100%;
+  justify-content: flex-end;
+  padding-top: 4px;
+  border-top: 1px solid rgba(51, 65, 85, 0.55);
+  gap: 3px;
+}
+
+.live-popup-window.popup-compact .live-popup-actions .icon-btn {
+  padding: 3px 5px;
+}
+
+.live-popup-window.popup-compact .live-popup-actions .live-popup-edit-btn {
+  padding: 3px 7px;
+  font-size: 11px;
+}
+
+.live-popup-window.popup-compact .live-popup-zoom {
+  min-width: 30px;
+  font-size: 10.5px;
+}
+
+.live-popup-window.popup-compact .live-popup-hint {
+  display: none;
 }
 
 .live-popup-zoom {

@@ -15,6 +15,7 @@ import { getGateBounds, resolveCircuitSymbolPins } from '../core/catalog';
 import { resolveLiveSubcircuitPath } from '../core/debug';
 import { BIT_X, dominantState, formatValue, SIGNAL_COLORS, X_CAUSE_COLORS } from '../core/logic4';
 import { CircuitDocument, ProjectDocument, SimulationSnapshot } from '../core/types';
+import { OverbarText } from './OverbarText';
 
 interface LiveSubcircuitPopupProps {
   rootCircuit: CircuitDocument;
@@ -46,20 +47,55 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
   );
 
   const [box, setBox] = useState(() => {
-    const isNarrow = window.innerWidth <= 900;
-    const isShort = window.innerHeight <= 520;
-    const w = isNarrow
-      ? Math.max(280, window.innerWidth - 16)
-      : Math.min(760, Math.max(MIN_W, Math.round(window.innerWidth * 0.56)));
-    const maxH = Math.max(220, window.innerHeight - (isShort ? 64 : 96));
-    const h = isShort
-      ? Math.min(maxH, Math.max(220, Math.round(window.innerHeight * 0.78)))
-      : isNarrow
-        ? Math.min(maxH, Math.max(280, Math.round(window.innerHeight * 0.68)))
-        : Math.min(540, Math.max(MIN_H, Math.round(window.innerHeight * 0.6)));
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const isShort = vh <= 520;
+    const isPhonePortrait = vw <= 600 && !isShort;
+    const isNarrow = vw <= 900;
+    const maxH = Math.max(190, vh - (isShort ? 58 : 96));
+
+    if (isShort) {
+      // Smartphone landscape: compact right-aligned popup so parent switches on left stay accessible
+      const w = Math.min(440, Math.max(260, Math.round(vw * 0.54)));
+      const h = Math.min(maxH, Math.max(190, Math.round(vh * 0.64)));
+      return {
+        x: Math.max(8, vw - w - 10),
+        y: 48,
+        w,
+        h,
+      };
+    }
+
+    if (isPhonePortrait) {
+      // Smartphone portrait: compact initial size (~44% height) so parent circuit remains visible
+      const w = Math.min(340, Math.max(260, Math.round(vw * 0.84)));
+      const h = Math.min(maxH, Math.max(210, Math.round(vh * 0.44)));
+      return {
+        x: Math.max(8, Math.round((vw - w) / 2)),
+        y: 88,
+        w,
+        h,
+      };
+    }
+
+    if (isNarrow) {
+      // Tablet portrait (601..900px)
+      const w = Math.min(540, Math.max(320, Math.round(vw * 0.74)));
+      const h = Math.min(maxH, Math.max(280, Math.round(vh * 0.48)));
+      return {
+        x: Math.max(12, Math.round((vw - w) / 2)),
+        y: 88,
+        w,
+        h,
+      };
+    }
+
+    // Desktop / iPad landscape
+    const w = Math.min(760, Math.max(MIN_W, Math.round(vw * 0.56)));
+    const h = Math.min(540, Math.max(MIN_H, Math.round(vh * 0.6)));
     return {
-      x: isNarrow ? 8 : Math.max(24, Math.round((window.innerWidth - w) / 2) + 40),
-      y: isShort ? 52 : isNarrow ? 76 : Math.max(88, Math.round((window.innerHeight - h) / 2)),
+      x: Math.max(24, Math.round((vw - w) / 2) + 40),
+      y: Math.max(88, Math.round((vh - h) / 2)),
       w,
       h,
     };
@@ -217,12 +253,13 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
         setBox((prev) => ({ ...prev, x: nx, y: ny }));
       } else if (resizeWinRef.current) {
         const r = resizeWinRef.current;
-        const minW = window.innerWidth <= 900 ? 280 : MIN_W;
-        const minH = window.innerWidth <= 900 ? 240 : MIN_H;
+        const isCompactViewport = window.innerWidth <= 900 || window.innerHeight <= 520;
+        const minW = isCompactViewport ? 240 : MIN_W;
+        const minH = isCompactViewport ? 190 : MIN_H;
         const nw = Math.max(minW, Math.min(window.innerWidth - 16, r.origW + (clientX - r.startX)));
         const nh = Math.max(
           minH,
-          Math.min(window.innerHeight - 64, r.origH + (clientY - r.startY)),
+          Math.min(window.innerHeight - 56, r.origH + (clientY - r.startY)),
         );
         setBox((prev) => ({ ...prev, w: nw, h: nh }));
       }
@@ -655,9 +692,11 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
       return (resolvedOrder.get(a.id) ?? 999) - (resolvedOrder.get(b.id) ?? 999);
     });
 
+  const isCompactPopup = box.w < 450;
+
   return (
     <div
-      className={`live-popup-window live-popup-${animState}`}
+      className={`live-popup-window live-popup-${animState} ${isCompactPopup ? 'popup-compact' : ''}`}
       style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
     >
       {/* Draggable Header Bar (mouse + mobile touch) */}
@@ -686,7 +725,8 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
           <Move size={13} className="live-popup-grip" />
           <span className={`live-popup-badge ${simActive ? 'is-live' : 'is-paused'}`}>
             <Radio size={11} />
-            {simActive ? 'LIVE 反映中' : '停止中'}
+            <span className="live-badge-full">{simActive ? 'LIVE 反映中' : '停止中'}</span>
+            <span className="live-badge-short">{simActive ? 'LIVE' : '停止'}</span>
           </span>
           <div className="live-popup-crumbs" title="パンくずクリックで上位モジュールへ戻る">
             <span className="live-crumb-root">{rootCircuit.name}</span>
@@ -721,18 +761,25 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
           </button>
           {!isStub && (
             <button
-              className="pill-btn"
+              className="pill-btn live-popup-edit-btn"
               onClick={() => onOpenCircuitTab(circuit.id)}
               title="定義を別タブで開く（独立編集・単体テスト）"
             >
               <ExternalLink size={12} />
-              <span>別タブで編集</span>
+              <span className="live-edit-full">別タブで編集</span>
+              <span className="live-edit-short">別タブ</span>
             </button>
           )}
-          <button className="icon-btn" onClick={handleAnimatedClose} title="ポップアップを閉じる">
-            <X size={14} />
-          </button>
         </div>
+
+        <button
+          className="icon-btn live-popup-close-btn"
+          onClick={handleAnimatedClose}
+          title="ポップアップを閉じる"
+          aria-label="ポップアップを閉じる"
+        >
+          <X size={14} />
+        </button>
       </div>
 
       {/* Live Canvas Area */}
@@ -782,7 +829,9 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
                 <span className={`live-port-dir ${pg.type === 'MODULE_IN' ? 'in' : 'out'}`}>
                   {pg.type === 'MODULE_IN' ? 'IN' : 'OUT'}
                 </span>
-                <span className="live-port-name">{pg.label}</span>
+                <span className="live-port-name">
+                  <OverbarText text={pg.label} />
+                </span>
                 <span className="live-port-val" style={{ color }}>
                   {simActive && val ? formatValue(val, val.width > 1 ? 'hex' : 'bin') : '--'}
                 </span>
