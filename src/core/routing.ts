@@ -6,7 +6,57 @@ import {
   GRID_SIZE,
   snapToGrid,
 } from './catalog';
-import { CircuitDocument, PinSide, Point, ProjectDocument, RouteMode, Wire } from './types';
+import { CircuitDocument, PinRef, PinSide, Point, ProjectDocument, RouteMode, Wire } from './types';
+
+function pinRefKey(ref?: PinRef): string | null {
+  return ref ? `${ref.gateId}:${ref.pinId}` : null;
+}
+
+/**
+ * Find all existing wire IDs that belong to the same electrical topology / net
+ * as a wire connecting `from`, `to`, and/or `netLabel`.
+ */
+function collectSameNetWireIds(
+  wires: Wire[],
+  from?: PinRef,
+  to?: PinRef,
+  netLabel?: string,
+  ignoreWireId?: string,
+): Set<string> {
+  const sameIds = new Set<string>();
+  const targetPins = new Set<string>();
+  const targetLabels = new Set<string>();
+  const fk = pinRefKey(from);
+  const tk = pinRefKey(to);
+  if (fk) targetPins.add(fk);
+  if (tk) targetPins.add(tk);
+  const normLabel = netLabel?.trim();
+  if (normLabel) targetLabels.add(normLabel);
+  if (targetPins.size === 0 && targetLabels.size === 0) return sameIds;
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const w of wires) {
+      if (w.id === ignoreWireId || sameIds.has(w.id)) continue;
+      const wfk = pinRefKey(w.from);
+      const wtk = pinRefKey(w.to);
+      const wl = w.netLabel?.trim();
+      const matches =
+        (wfk !== null && targetPins.has(wfk)) ||
+        (wtk !== null && targetPins.has(wtk)) ||
+        (Boolean(wl) && targetLabels.has(wl!));
+      if (matches) {
+        sameIds.add(w.id);
+        if (wfk) targetPins.add(wfk);
+        if (wtk) targetPins.add(wtk);
+        if (wl) targetLabels.add(wl);
+        changed = true;
+      }
+    }
+  }
+  return sameIds;
+}
 
 function sideDir(side?: PinSide): Point {
   switch (side) {
@@ -41,6 +91,8 @@ export interface BatchWireRouter {
       preferredDetourY?: number;
       allowSharedDetourY?: boolean;
       fastMode?: boolean;
+      /** Electrical net identifier: wires with the same netKey may share trunk segments cleanly */
+      netKey?: string;
     },
   ): Point[];
 }
@@ -49,6 +101,8 @@ export interface BatchWireRouter {
  * Incremental obstacle-aware wire router for batch routing (e.g. HDL auto-import).
  * Pre-indexes all gate obstacles ONCE and incrementally marks each newly routed wire,
  * reducing multi-hundred-wire batch routing from O(W^3) to ~O(W).
+ * Tracks per-segment net ownership so wires of the SAME net share clean T-branching trunks
+ * while wires of DIFFERENT nets strictly avoid collinear overlap.
  */
 export function createBatchWireRouter(
   circuit: CircuitDocument,
@@ -57,9 +111,36 @@ export function createBatchWireRouter(
 ): BatchWireRouter {
   const g = gridSize;
   const blockedCells = new Set<number>();
-  const usedHoriz = new Set<number>();
-  const usedVert = new Set<number>();
-  const usedNodes = new Set<number>();
+  // Segment / node owner netId: >0 = exclusive owner netId, -1 = shared by >=2 distinct nets
+  const horizOwner = new Map<number, number>();
+  const vertOwner = new Map<number, number>();
+  const nodeOwner = new Map<number, number>();
+  const netKeyToId = new Map<string, number>();
+  let nextNetId = 1;
+
+  const resolveNetId = (netKey?: string): number => {
+    if (!netKey) return nextNetId++;
+    let id = netKeyToId.get(netKey);
+    if (id === undefined) {
+      id = nextNetId++;
+      netKeyToId.set(netKey, id);
+    }
+    return id;
+  };
+
+  const markOwner = (map: Map<number, number>, key: number, netId: number) => {
+    const prev = map.get(key);
+    if (prev === undefined) map.set(key, netId);
+    else if (prev !== netId) map.set(key, -1);
+  };
+
+  const isForeign = (map: Map<number, number>, key: number, netId: number): boolean => {
+    const o = map.get(key);
+    return o !== undefined && o !== netId;
+  };
+
+  const isSameExclusive = (map: Map<number, number>, key: number, netId: number): boolean =>
+    map.get(key) === netId;
 
   interface GridGateBox {
     x0: number;
@@ -85,7 +166,7 @@ export function createBatchWireRouter(
     }
   }
 
-  const recordWirePoints = (pts: Point[]) => {
+  const recordWirePoints = (pts: Point[], netId: number) => {
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i];
       const b = pts[i + 1];
@@ -98,29 +179,31 @@ export function createBatchWireRouter(
         const yMax = Math.max(ay, by);
         for (let y = yMin; y < yMax; y++) {
           const k = packCell(ax, y);
-          usedVert.add(k);
-          usedNodes.add(k);
+          markOwner(vertOwner, k, netId);
+          markOwner(nodeOwner, k, netId);
         }
       } else if (ay === by) {
         const xMin = Math.min(ax, bx);
         const xMax = Math.max(ax, bx);
         for (let x = xMin; x < xMax; x++) {
           const k = packCell(x, ay);
-          usedHoriz.add(k);
-          usedNodes.add(k);
+          markOwner(horizOwner, k, netId);
+          markOwner(nodeOwner, k, netId);
         }
       }
     }
   };
 
   for (const wire of circuit.wires) {
-    recordWirePoints(wire.points);
+    const preKey = wire.netLabel?.trim() || pinRefKey(wire.from) || undefined;
+    recordWirePoints(wire.points, resolveNetId(preKey));
   }
 
   const findFreeChannelX = (
     baseGx: number,
     yA: number,
     yB: number,
+    netId: number,
     preferDir: -1 | 0 | 1 = 0,
     restrictDir: -1 | 0 | 1 = 0,
     horizY?: number,
@@ -136,7 +219,7 @@ export function createBatchWireRouter(
       let cost = 0;
       for (let y = yMin; y <= yMax; y += yStep) {
         const k = packCell(cx, y);
-        if (y < yMax && usedVert.has(k)) cost += 100;
+        if (y < yMax && isForeign(vertOwner, k, netId)) cost += 100;
         if (k !== skipStartCell && k !== skipEndCell && blockedCells.has(k)) cost += 250;
       }
       if (horizY !== undefined && cx !== baseGx) {
@@ -180,6 +263,7 @@ export function createBatchWireRouter(
     xA: number,
     xB: number,
     stepDir: -1 | 1,
+    netId: number,
     ignoreWireOverlap = false,
     skipStartCell?: number,
     skipEndCell?: number,
@@ -192,7 +276,7 @@ export function createBatchWireRouter(
       let cost = 0;
       for (let x = xMin; x <= xMax; x += xStep) {
         const k = packCell(x, cy);
-        if (!ignoreWireOverlap && x < xMax && usedHoriz.has(k)) cost += 100;
+        if (!ignoreWireOverlap && x < xMax && isForeign(horizOwner, k, netId)) cost += 100;
         if (k !== skipStartCell && k !== skipEndCell && blockedCells.has(k)) cost += 250;
       }
       return cost;
@@ -214,11 +298,19 @@ export function createBatchWireRouter(
 
   return {
     route(start, end, options) {
-      const { startSide, endSide, routeMode, preferredDetourY, allowSharedDetourY, fastMode } =
-        options;
+      const {
+        startSide,
+        endSide,
+        routeMode,
+        preferredDetourY,
+        allowSharedDetourY,
+        fastMode,
+        netKey,
+      } = options;
+      const netId = resolveNetId(netKey);
       if (routeMode === 'free') {
         const pts = simplifyPolyline([start, end]);
-        recordWirePoints(pts);
+        recordWirePoints(pts, netId);
         return pts;
       }
 
@@ -251,6 +343,7 @@ export function createBatchWireRouter(
           gx0,
           gy0,
           detourGy,
+          netId,
           exitPref,
           exitPref,
           gy0,
@@ -261,6 +354,7 @@ export function createBatchWireRouter(
           gx1,
           detourGy,
           gy1,
+          netId,
           entryPref,
           entryPref,
           gy1,
@@ -272,6 +366,7 @@ export function createBatchWireRouter(
           Math.round(exitX / g),
           Math.round(entryX / g),
           stepDir,
+          netId,
           allowSharedY,
           startKey,
           endKey,
@@ -292,7 +387,7 @@ export function createBatchWireRouter(
         const detourGy = Math.round(preferredDetourY / g);
         const stepDir: -1 | 1 = detourGy <= Math.min(gy0, gy1) ? -1 : 1;
         const pts = buildDetourRoute(detourGy, stepDir, Boolean(allowSharedDetourY));
-        recordWirePoints(pts);
+        recordWirePoints(pts, netId);
         return pts;
       }
 
@@ -327,7 +422,7 @@ export function createBatchWireRouter(
           const lo = Math.min(xA, xB);
           const hi = Math.max(xA, xB);
           for (let x = lo; x < hi; x++) {
-            if (usedHoriz.has(packCell(x, y))) n++;
+            if (isForeign(horizOwner, packCell(x, y), netId)) n++;
           }
           return n;
         };
@@ -336,7 +431,25 @@ export function createBatchWireRouter(
           const lo = Math.min(yA, yB);
           const hi = Math.max(yA, yB);
           for (let y = lo; y < hi; y++) {
-            if (usedVert.has(packCell(x, y))) n++;
+            if (isForeign(vertOwner, packCell(x, y), netId)) n++;
+          }
+          return n;
+        };
+        const countSameH = (xA: number, xB: number, y: number) => {
+          let n = 0;
+          const lo = Math.min(xA, xB);
+          const hi = Math.max(xA, xB);
+          for (let x = lo; x < hi; x++) {
+            if (isSameExclusive(horizOwner, packCell(x, y), netId)) n++;
+          }
+          return n;
+        };
+        const countSameV = (x: number, yA: number, yB: number) => {
+          let n = 0;
+          const lo = Math.min(yA, yB);
+          const hi = Math.max(yA, yB);
+          for (let y = lo; y < hi; y++) {
+            if (isSameExclusive(vertOwner, packCell(x, y), netId)) n++;
           }
           return n;
         };
@@ -362,14 +475,17 @@ export function createBatchWireRouter(
                 countHOverlap(gx0, candGx, gy0) +
                 countVOverlap(candGx, gy0, gy1) +
                 countHOverlap(candGx, gx1, gy1);
-              const score = overlap * 100 + delta;
+              const sharedSame =
+                countSameH(gx0, candGx, gy0) +
+                countSameV(candGx, gy0, gy1) +
+                countSameH(candGx, gx1, gy1);
+              // Prefer sharing an existing same-net trunk over opening a parallel vertical track
+              const score = overlap * 100 + delta - sharedSame * 2;
               if (score < bestZScore) {
                 bestZScore = score;
                 bestZMidGx = candGx;
-                if (overlap === 0) break;
               }
             }
-            if (bestZMidGx !== null && bestZScore < 100) break;
           }
           if (bestZMidGx !== null) {
             const midX = bestZMidGx * g;
@@ -414,6 +530,7 @@ export function createBatchWireRouter(
               gx0,
               gy0,
               candGy,
+              netId,
               exitPref,
               exitPref,
               gy0,
@@ -424,6 +541,7 @@ export function createBatchWireRouter(
               gx1,
               candGy,
               gy1,
+              netId,
               entryPref,
               entryPref,
               gy1,
@@ -447,8 +565,15 @@ export function createBatchWireRouter(
               countHOverlap(exitGx, entryGx, candGy) +
               countVOverlap(exitGx, gy0, candGy) +
               countVOverlap(entryGx, candGy, gy1);
+            const sharedSame =
+              countSameH(exitGx, entryGx, candGy) +
+              countSameV(exitGx, gy0, candGy) +
+              countSameV(entryGx, candGy, gy1);
             const extraHoriz = Math.abs(exitGx - gx0) + Math.abs(entryGx - gx1);
-            const score = minDetour + extraHoriz + overlap * 8;
+            const score = Math.max(
+              0,
+              minDetour + extraHoriz + overlap * 8 - Math.min(minDetour, sharedSame * 0.5),
+            );
             if (score < bestScore) {
               bestScore = score;
               const trackY = candGy * g;
@@ -500,7 +625,7 @@ export function createBatchWireRouter(
         (fastMode && Math.abs(gx1 - gx0) + Math.abs(gy1 - gy0) > 55)
       ) {
         const pts = buildFallbackRoute();
-        recordWirePoints(pts);
+        recordWirePoints(pts, netId);
         return pts;
       }
 
@@ -562,6 +687,7 @@ export function createBatchWireRouter(
         return { st: topSt, gCost: topG };
       };
 
+      const BLOCKED_PENALTY = 10000;
       const dxArr = [1, -1, 0, 0];
       const dyArr = [0, 0, 1, -1];
       const startCell = (gy0 - minGy) * gridW + (gx0 - minGx);
@@ -604,22 +730,27 @@ export function createBatchWireRouter(
           const ny = nly + minGy;
           const nKey = packCell(nx, ny);
 
-          let stepCost = 1;
+          const segMap = d === 0 || d === 1 ? horizOwner : vertOwner;
+          const segKeyCell = d === 0 || d === 2 ? curKey : nKey;
+          const segOwner = segMap.get(segKeyCell);
+          const sameNetSeg = segOwner === netId;
+          const foreignSeg = segOwner !== undefined && segOwner !== netId;
+
+          // Same-net trunk segments cost 1.0 (admissible with Manhattan h), fresh empty segments cost 1.35:
+          // wires of the same net naturally merge onto a shared trunk with T-branches instead of stacking in parallel!
+          let stepCost = sameNetSeg ? 1.0 : 1.35;
           if (curDir !== 4 && curDir !== d) stepCost += 0.65;
-          if (nKey !== startKey && nKey !== endKey && blockedCells.has(nKey)) stepCost += 240;
+          if (nKey !== startKey && nKey !== endKey && blockedCells.has(nKey)) {
+            stepCost += BLOCKED_PENALTY;
+          }
 
-          const segUsed =
-            d === 0
-              ? usedHoriz.has(curKey)
-              : d === 1
-                ? usedHoriz.has(nKey)
-                : d === 2
-                  ? usedVert.has(curKey)
-                  : usedVert.has(nKey);
-          if (segUsed) stepCost += 85;
-          else if (usedNodes.has(nKey)) stepCost += 2.2;
+          if (foreignSeg) {
+            stepCost += 85;
+          } else if (!sameNetSeg && isForeign(nodeOwner, nKey, netId)) {
+            stepCost += 2.2;
+          }
 
-          if (hasChannelRoom && (d === 2 || d === 3)) {
+          if (!sameNetSeg && hasChannelRoom && (d === 2 || d === 3)) {
             const distRatio = Math.min(1.5, Math.abs(nx - midGx) / halfSpanX);
             stepCost += distRatio * 0.45;
             if (nx === gx0 || nx === gx1) stepCost += 0.9;
@@ -636,7 +767,7 @@ export function createBatchWireRouter(
       }
 
       let pts: Point[];
-      if (foundState !== -1 && bestCost[foundState] < 240) {
+      if (foundState !== -1 && bestCost[foundState] < BLOCKED_PENALTY) {
         const gridPts: Point[] = [];
         let curSt = foundState;
         while (curSt !== -1) {
@@ -651,7 +782,7 @@ export function createBatchWireRouter(
       } else {
         pts = buildFallbackRoute();
       }
-      recordWirePoints(pts);
+      recordWirePoints(pts, netId);
       return pts;
     },
   };
@@ -707,6 +838,10 @@ export function routeWire(
     preferredDetourY?: number;
     /** When true (e.g. shared global CLK/RST trunk), allow sharing the same horizontal rail Y */
     allowSharedDetourY?: boolean;
+    /** Optional endpoint / net metadata so wires of the same topology share clean trunk segments */
+    from?: PinRef;
+    to?: PinRef;
+    netLabel?: string;
   },
 ): Point[] {
   const {
@@ -718,6 +853,9 @@ export function routeWire(
     ignoreWireId,
     preferredDetourY,
     allowSharedDetourY,
+    from,
+    to,
+    netLabel,
   } = options;
   const g = options.gridSize ?? GRID_SIZE;
 
@@ -785,10 +923,12 @@ export function routeWire(
   const minGy = Math.min(Math.min(gy0, gy1) - margin, obsMinGy - 3);
   const maxGy = Math.max(Math.max(gy0, gy1) + margin, obsMaxGy + 3);
 
+  const sameNetWireIds = collectSameNetWireIds(circuit.wires, from, to, netLabel, ignoreWireId);
+
   const usedSegments = new Set<string>();
   const usedNodes = new Set<string>();
   for (const wire of circuit.wires) {
-    if (wire.id === ignoreWireId) continue;
+    if (wire.id === ignoreWireId || sameNetWireIds.has(wire.id)) continue;
     for (let i = 0; i < wire.points.length - 1; i++) {
       const a = wire.points[i];
       const b = wire.points[i + 1];
@@ -1003,8 +1143,10 @@ export function routeWire(
   blockedArr[(gy0 - minGy) * gridW + (gx0 - minGx)] = 0;
   blockedArr[(gy1 - minGy) * gridW + (gx1 - minGx)] = 0;
 
+  // Bitflags in typed arrays: 1 = foreign net, 2 = same net (trunk-shareable), 3 = both
   for (const wire of circuit.wires) {
     if (wire.id === ignoreWireId) continue;
+    const flag = sameNetWireIds.has(wire.id) ? 2 : 1;
     for (let i = 0; i < wire.points.length - 1; i++) {
       const a = wire.points[i];
       const b = wire.points[i + 1];
@@ -1018,8 +1160,8 @@ export function routeWire(
         const lx = ax - minGx;
         for (let y = yMin; y < yMax; y++) {
           const idx = (y - minGy) * gridW + lx;
-          usedVertArr[idx] = 1;
-          usedNodeArr[idx] = 1;
+          usedVertArr[idx] |= flag;
+          usedNodeArr[idx] |= flag;
         }
       } else if (ay === by && ay >= minGy && ay <= maxGy) {
         const xMin = Math.max(minGx, Math.min(ax, bx));
@@ -1027,8 +1169,8 @@ export function routeWire(
         const row = (ay - minGy) * gridW;
         for (let x = xMin; x < xMax; x++) {
           const idx = row + (x - minGx);
-          usedHorizArr[idx] = 1;
-          usedNodeArr[idx] = 1;
+          usedHorizArr[idx] |= flag;
+          usedNodeArr[idx] |= flag;
         }
       }
     }
@@ -1127,12 +1269,8 @@ export function routeWire(
       if (nlx < 0 || nlx >= gridW || nly < 0 || nly >= gridH) continue;
 
       const nCell = nly * gridW + nlx;
-      let stepCost = 1;
-      if (curDir !== 4 && curDir !== d) stepCost += 0.65;
-      if (blockedArr[nCell]) stepCost += 240;
-
-      // Check segment overlap via flat typed arrays (zero string allocations!)
-      const segUsed =
+      // Check segment overlap via flat typed arrays (1 = foreign, 2 = same-net trunk, 3 = both)
+      const segFlag =
         d === 0
           ? usedHorizArr[cell]
           : d === 1
@@ -1140,10 +1278,17 @@ export function routeWire(
             : d === 2
               ? usedVertArr[cell]
               : usedVertArr[nCell];
-      if (segUsed) stepCost += 85;
-      else if (usedNodeArr[nCell]) stepCost += 2.2;
+      const sameNetSeg = segFlag === 2;
+      const foreignSeg = (segFlag & 1) !== 0;
 
-      if (hasChannelRoom && (d === 2 || d === 3)) {
+      let stepCost = sameNetSeg ? 1.0 : 1.35;
+      if (curDir !== 4 && curDir !== d) stepCost += 0.65;
+      if (blockedArr[nCell]) stepCost += 240;
+
+      if (foreignSeg) stepCost += 85;
+      else if (!sameNetSeg && (usedNodeArr[nCell] & 1) !== 0) stepCost += 2.2;
+
+      if (!sameNetSeg && hasChannelRoom && (d === 2 || d === 3)) {
         const nx = nlx + minGx;
         const distRatio = Math.min(1.5, Math.abs(nx - midGx) / halfSpanX);
         stepCost += distRatio * 0.45;
@@ -1231,6 +1376,9 @@ export function rerouteWiresForGates(
         project,
         routeMode: w.routeMode,
         ignoreWireId: w.id,
+        from: w.from,
+        to: w.to,
+        netLabel: w.netLabel,
       });
       nextWires[i] = { ...w, points: routed };
     }
@@ -1478,6 +1626,59 @@ export function findWireJunctions(wires: Wire[]): { x: number; y: number; wireId
       if (branchCount >= 3) {
         seen.add(key);
         junctions.push({ x: ep.x, y: ep.y, wireId: wa.id });
+      }
+    }
+
+    // Also place T-junction solder dots where an interior bend vertex of a wire branches off
+    // the middle of a same-topology wire's shared trunk segment!
+    const waFrom = pinRefKey(wa.from);
+    const waTo = pinRefKey(wa.to);
+    const waLabel = wa.netLabel?.trim();
+    const sharesTopology = (otherIdx: number): boolean => {
+      if (otherIdx === i) return false;
+      const wb = wires[otherIdx];
+      if (waFrom && (pinRefKey(wb.from) === waFrom || pinRefKey(wb.to) === waFrom)) return true;
+      if (waTo && (pinRefKey(wb.from) === waTo || pinRefKey(wb.to) === waTo)) return true;
+      if (waLabel && wb.netLabel?.trim() === waLabel) return true;
+      return false;
+    };
+
+    for (let vi = 1; vi < wa.points.length - 1; vi++) {
+      const vp = wa.points[vi];
+      const key = `${Math.round(vp.x)},${Math.round(vp.y)}`;
+      if (seen.has(key)) continue;
+      const cx = Math.round(vp.x / CELL);
+      const cy = Math.round(vp.y / CELL);
+      let isBranch = false;
+
+      for (let dy = -1; dy <= 1 && !isBranch; dy++) {
+        const hList = hSegBuckets.get(cy + dy);
+        if (!hList) continue;
+        for (const hs of hList) {
+          if (!sharesTopology(hs.wireIdx)) continue;
+          if (Math.abs(vp.y - hs.y) <= EPS && vp.x > hs.xMin + EPS && vp.x < hs.xMax - EPS) {
+            isBranch = true;
+            break;
+          }
+        }
+      }
+      if (!isBranch) {
+        for (let dx = -1; dx <= 1 && !isBranch; dx++) {
+          const vList = vSegBuckets.get(cx + dx);
+          if (!vList) continue;
+          for (const vs of vList) {
+            if (!sharesTopology(vs.wireIdx)) continue;
+            if (Math.abs(vp.x - vs.x) <= EPS && vp.y > vs.yMin + EPS && vp.y < vs.yMax - EPS) {
+              isBranch = true;
+              break;
+            }
+          }
+        }
+      }
+
+      if (isBranch) {
+        seen.add(key);
+        junctions.push({ x: vp.x, y: vp.y, wireId: wa.id });
       }
     }
   }

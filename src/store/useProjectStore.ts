@@ -768,6 +768,8 @@ export function useProjectStore() {
                 circuit: circ,
                 project: d,
                 routeMode: mode,
+                from,
+                to,
               });
         circ.wires.push({ id, from, to, points, routeMode: mode });
         markHdlDiverged(circ);
@@ -812,6 +814,9 @@ export function useProjectStore() {
                 project: d,
                 routeMode: mode,
                 ignoreWireId: wireId,
+                from: w.from,
+                to: targetPin ?? w.to,
+                netLabel: w.netLabel,
               });
 
         // Case A: Connecting to another floating wire end -> merge both into ONE continuous wire!

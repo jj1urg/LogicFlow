@@ -3288,9 +3288,17 @@ function autoLayoutGates(
     colTotalH.set(l, totalH);
   }
 
-  // Count how many data wires actually start/end across the vertical gap immediately right of each layer l
-  // (horizontal pass-through wires use GAP_Y tracks rather than vertical channel tracks!)
-  const crossingRightOf = new Map<number, number>();
+  // Count how many DISTINCT data nets actually start/end across the vertical gap immediately right of each layer l
+  // (wires of the same net share a single vertical trunk, and horizontal pass-throughs use GAP_Y tracks!)
+  const crossingNetsRightOf = new Map<number, Set<string>>();
+  const markCrossingNet = (cl: number, key: string) => {
+    let set = crossingNetsRightOf.get(cl);
+    if (!set) {
+      set = new Set();
+      crossingNetsRightOf.set(cl, set);
+    }
+    set.add(key);
+  };
   for (const [netName, entry] of netPinMap.entries()) {
     if (isGlobalDistributionNet(netName, entry, gateById)) continue;
     if (entry.drivers.length === 0 || entry.sinks.length === 0) continue;
@@ -3301,10 +3309,9 @@ function autoLayoutGates(
         if (lSrc === lDst) continue;
         const lMin = Math.min(lSrc, lDst);
         const lMax = Math.max(lSrc, lDst);
-        // Only the exit channel of lMin and entry channel of lMax need vertical routing tracks
-        crossingRightOf.set(lMin, (crossingRightOf.get(lMin) ?? 0) + 1);
+        markCrossingNet(lMin, netName);
         if (lMax - 1 !== lMin) {
-          crossingRightOf.set(lMax - 1, (crossingRightOf.get(lMax - 1) ?? 0) + 1);
+          markCrossingNet(lMax - 1, netName);
         }
       }
     }
@@ -3356,7 +3363,7 @@ function autoLayoutGates(
       curTopY = cy + sz.height / 2 + GAP_Y;
     }
 
-    const crossingWires = crossingRightOf.get(l) ?? 0;
+    const crossingWires = crossingNetsRightOf.get(l)?.size ?? 0;
     const hasSubcircuit = list.some((g) => g.type === 'SUBCIRCUIT');
     const minChan = hasSubcircuit ? 160 : 100;
     const maxChan = hasSubcircuit ? 360 : 240;
@@ -4446,6 +4453,7 @@ export function importVerilogFilesToCircuits(
           preferredDetourY,
           allowSharedDetourY,
           fastMode: useFastRouting,
+          netKey: netName,
         });
         wires.push({
           id: uid('w'),
