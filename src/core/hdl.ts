@@ -3051,6 +3051,89 @@ function isGlobalDistributionNet(
 }
 
 /**
+ * Compact contiguous unused outputs of `split`-mode SPLITTER gates into single combined chunks.
+ * Example: extracting only MSB bit[15] of a 16-bit signal turns [1,1,...,1] (16 pins) into [15, 1] (2 pins),
+ * and extracting bits [2] and [6] of an 8-bit signal turns [1,...,1] into [2, 1, 3, 1, 1].
+ */
+function compactUnusedSplitterOutputs(
+  gates: GateInstance[],
+  netPinMap: Map<string, NetEntry>,
+): void {
+  const usedPinsByGate = new Map<string, Set<string>>();
+  const markUsed = (gateId: string, pinId: string) => {
+    let set = usedPinsByGate.get(gateId);
+    if (!set) {
+      set = new Set();
+      usedPinsByGate.set(gateId, set);
+    }
+    set.add(pinId);
+  };
+
+  for (const entry of netPinMap.values()) {
+    const active = entry.sinks.length > 0 || entry.drivers.length >= 2;
+    if (active) {
+      for (const drv of entry.drivers) markUsed(drv.gateId, drv.pinId);
+    }
+    for (const sink of entry.sinks) markUsed(sink.gateId, sink.pinId);
+  }
+
+  for (const g of gates) {
+    if (g.type !== 'SPLITTER' || (g.props.splitMode ?? 'split') !== 'split') continue;
+    const widths = g.props.splitWidths;
+    if (!widths || widths.length <= 1) continue;
+
+    const usedPins = usedPinsByGate.get(g.id) ?? new Set<string>();
+    const nextWidths: number[] = [];
+    const oldIdxToNewIdx = new Map<number, number>();
+    let unusedAcc = 0;
+
+    for (let i = 0; i < widths.length; i++) {
+      const w = widths[i];
+      if (usedPins.has(`b${i}`)) {
+        if (unusedAcc > 0) {
+          nextWidths.push(unusedAcc);
+          unusedAcc = 0;
+        }
+        oldIdxToNewIdx.set(i, nextWidths.length);
+        nextWidths.push(w);
+      } else {
+        unusedAcc += w;
+      }
+    }
+    if (unusedAcc > 0) {
+      nextWidths.push(unusedAcc);
+    }
+
+    if (nextWidths.length === widths.length) continue;
+
+    g.props.splitWidths = nextWidths;
+
+    // Remap all netPinMap driver/sink pinIds for this compacted splitter (output pins `b0`, `b1`, ... ONLY, never `bus`!)
+    const isBitOutPin = (pinId: string) => /^b\d+$/.test(pinId);
+    for (const entry of netPinMap.values()) {
+      entry.drivers = entry.drivers
+        .map((ref) => {
+          if (ref.gateId !== g.id || !isBitOutPin(ref.pinId)) return ref;
+          const oldIdx = Number(ref.pinId.slice(1));
+          const newIdx = oldIdxToNewIdx.get(oldIdx);
+          if (newIdx === undefined) return null;
+          return newIdx === oldIdx ? ref : { gateId: ref.gateId, pinId: `b${newIdx}` };
+        })
+        .filter((ref): ref is PinRef => ref !== null);
+      entry.sinks = entry.sinks
+        .map((ref) => {
+          if (ref.gateId !== g.id || !isBitOutPin(ref.pinId)) return ref;
+          const oldIdx = Number(ref.pinId.slice(1));
+          const newIdx = oldIdxToNewIdx.get(oldIdx);
+          if (newIdx === undefined) return null;
+          return newIdx === oldIdx ? ref : { gateId: ref.gateId, pinId: `b${newIdx}` };
+        })
+        .filter((ref): ref is PinRef => ref !== null);
+    }
+  }
+}
+
+/**
  * Sugiyama-style topological layered auto-layout with DFS cycle breaking (handles CPU-like
  * SUBCIRCUIT feedback loops cleanly!), global clock/reset separation, and 2-pass IO alignment.
  * Guarantees ZERO overlapping components and clean corridors for feedback & global rails!
@@ -4279,6 +4362,9 @@ export function importVerilogFilesToCircuits(
       addNetSink(netPinMap, al.src, { gateId: bufId, pinId: 'in0' });
       addNetDriver(netPinMap, al.dst, { gateId: bufId, pinId: 'out' });
     }
+
+    // 4c. Compact contiguous unused outputs on split-mode SPLITTER gates (e.g. MSB sign-bit extraction [15, 1])
+    compactUnusedSplitterOutputs(gates, netPinMap);
 
     // 5. Run layered non-overlapping topological auto-layout!
     autoLayoutGates(gates, netPinMap, tempProject);

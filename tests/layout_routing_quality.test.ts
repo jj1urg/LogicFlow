@@ -5,12 +5,6 @@ import { getGateBounds } from '../src/core/catalog';
 import { importVerilogToCircuits } from '../src/core/hdl';
 import { createBatchWireRouter, findWireJunctions, routeWire } from '../src/core/routing';
 import { CircuitDocument, Wire } from '../src/core/types';
-import {
-  createBatchWireRouter,
-  findWireJunctions,
-  routeWire,
-} from '../src/core/routing';
-import { CircuitDocument, Wire } from '../src/core/types';
 
 describe('HDL Auto-Layout & Wire Routing Quality (cic_decimator.sv)', () => {
   it('avoids top/bottom edge mass-detours and keeps wires concise without crossing gate bodies', () => {
@@ -97,6 +91,37 @@ describe('HDL Auto-Layout & Wire Routing Quality (cic_decimator.sv)', () => {
     expect(avgDetourRatio).toBeLessThan(1.3);
     expect(maxGateX - minGateX).toBeLessThan(9000);
     expect(maxGateY - minGateY).toBeLessThan(1600);
+
+    // Sign-extension MSB splitter on 16-bit input_data must compact unused lower 15 bits into [15, 1]
+    const inputSplitters = top.gates.filter(
+      (g) =>
+        g.type === 'SPLITTER' &&
+        (g.props.splitMode ?? 'split') === 'split' &&
+        g.label === 'input_data',
+    );
+    expect(inputSplitters.length).toBe(1);
+    expect(inputSplitters[0].props.splitWidths).toEqual([15, 1]);
+  });
+
+  it('compacts contiguous unused bit outputs on split-mode SPLITTERs for sparse bit extractions', () => {
+    const sv = `
+      module sparse_bits (
+        input  logic [7:0] bus_in,
+        output logic       b2_out,
+        output logic       b6_out
+      );
+        assign b2_out = bus_in[2];
+        assign b6_out = bus_in[6];
+      endmodule
+    `;
+    const res = importVerilogToCircuits(sv);
+    const top = res.circuits.find((c) => c.id === res.topCircuitId)!;
+    const spl = top.gates.find(
+      (g) => g.type === 'SPLITTER' && (g.props.splitMode ?? 'split') === 'split',
+    )!;
+    expect(spl).toBeDefined();
+    // Unused bits [1:0]=2, used [2]=1, unused [5:3]=3, used [6]=1, unused [7]=1
+    expect(spl.props.splitWidths).toEqual([2, 1, 3, 1, 1]);
   });
 
   it('shares a single clean vertical trunk for same-net fanout (batch & interactive) while keeping different nets separate', () => {
