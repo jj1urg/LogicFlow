@@ -11,6 +11,8 @@ tags:
     rust,
     tauri,
     fpga,
+    xc3s50an,
+    ise,
     analog,
     spice,
     cloudflare,
@@ -20,7 +22,7 @@ tags:
   ]
 generated:
   by: agent/antigravity
-  at: 2026-12-01T01:28:00+09:00
+  at: 2026-12-01T16:15:00+09:00
 ---
 
 # LogicFlow エコシステム開発ロードマップ
@@ -51,13 +53,22 @@ generated:
 - [`scope.md`](./scope.md) の方針を維持し、「気軽に組んでリアルタイムに見える」軽快さと完成度を最優先とする。
 - 今後は大きな方向転換よりもバグ修正・操作性磨き・安定化を進め、`v1.0` 相当の完成度を目指す。
 - [`architecture.md`](./architecture.md) で定めた `src/core/`（DOM 非依存の純粋 TS）と `src/canvas/`（Canvas 2D 描画）の疎結合を保ち、他プロダクトへ切り出しやすい状態を維持する。
-- **将来オプション検証項目：教育向け Xilinx FPGA エクスポート（ISE Schematic 代替）**
-  - **背景**: 大学の論理回路演習において、HDL ではなく回路図（Schematic）で組んだ論理回路を Xilinx FPGA ボードへ書き込みたい需要があるが、Vivado が Schematic エントリ非対応のため VMware + Linux 上の旧 Xilinx ISE に依存している課題がある。
+- **将来オプション検証項目：教育向け Xilinx FPGA エクスポート（XC3S50AN / ISE 14.7 向け Schematic 代替）**
+  - **背景とターゲットハードウェア**:
+    - 大学の論理回路演習で使用する教育用 FPGA ボードのターゲットチップは **Xilinx Spartan-3AN (`XC3S50AN`)**。
+    - Spartan-3AN は Vivado およびオープンソース P&R（Project X-Ray / F4PGA）の対象外であるため、ビットストリーム (`.bit`) 生成には **Xilinx ISE 14.7** の CLI ツールチェーン（`xst` → `ngdbuild` → `map` → `par` → `bitgen`）が必要となる。
+    - 一方、旧 ISE の GUI（Schematic エントリ）を VMware + Linux 上で扱う負荷が課題であり、**回路図作図・4 値リアルタイム可視化・事前動作検証をブラウザ上の LogicFlow で完結**させ、ISE 側は CLI バッチ合成・書き込みのみに絞る構成が最も現実的かつ軽量。
   - **シンプルさを崩さない設計方針**:
-    - ビットストリーム生成・JTAG 書き込み本体は外部ツールチェーン（Vivado / ISE）へ委譲し、ブラウザ本体へ重いベンダ依存を持ち込まない。
-    - 既存の階層 Verilog (`.v`) エクスポートを拡張し、**「FPGA ボードプロファイル（外付け JSON）」** を読み込んで物理ピン（`SW`, `BTN`, `LED`, `SEG7`, `CLK` 等のパッケージピン番号・IOSTANDARD）を割り当てられるオプションを設ける。
-    - 合成用 Verilog (`.v`)（必要に応じクロック分周・7 セグメントダイナミック点灯ラッパを自動生成）＋ 制約ファイル（Vivado 用 `.xdc` / ISE 用 `.ucf`）＋ ワンコマンド合成・書き込み用 Tcl スクリプト（`build_and_program.tcl`）を一式 ZIP で書き出せるようにする。
-    - ボード固有設定を JSON に外出しすることで本体コードを汚さず、教員が学科ボード用プロファイルを 1 ファイル配布するだけで対応できる構成とする（対象ボードの FPGA ファミリ：Artix-7 / Spartan-7 / Spartan-6 等は後日確認のうえ細部を調整）。
+    - ビットストリーム生成・JTAG 書き込み本体は外部ツールチェーン（ISE 14.7 / `impact`・`xc3sprog` 等）へ委譲し、ブラウザ本体へ重いベンダ依存を持ち込まない。
+    - `exportVerilog` は ISE 14.7 (`xst`) でそのまま合成可能な **純粋 Verilog-2001 (IEEE 1364-2001)** を出力する方針とし、組合せマクロ（`DEMUX` / `DECODER` / `COMPARATOR` / `SPLITTER` / `IFACE_BUNDLE`）・順序回路（`D_FF` / `JK_FF` / `T_FF` / `REGISTER` / `COUNTER`）・ラッチ（`D_LATCH` / `SR_LATCH`）・メモリ（LUT `ROM` / 分散 `RAM`）まで対応する（`v0.23-r0.0` でベース実装完了）。
+    - 将来オプションとして **「FPGA ボードプロファイル（外付け JSON）」** を読み込み、物理ピン（`SW`, `BTN`, `LED`, `SEG7`, `CLK` 等のパッケージピン番号・`IOSTANDARD`）を割り当てられる UI を設ける。ボード固有設定を JSON に外出しすることで本体コードを汚さず、教員が学科ボード用プロファイルを 1 ファイル配布するだけで対応できる。
+    - **一括書き出し ZIP 構成（XC3S50AN / ISE 14.7 向け）**:
+      1. 合成用トップ／階層 **Verilog-2001 (`.v`)**（必要に応じクロック分周・7 セグメントダイナミック点灯ラッパを自動生成）
+      2. ISE 14.7 用ピン制約ファイル **`.ucf`**（例：`NET "clk" LOC = "P..." | IOSTANDARD = LVCMOS33;`）
+      3. ISE CLI 一括合成・書き込みスクリプト（`build.sh` / `Makefile`：`xst` → `ngdbuild` → `map` → `par` → `bitgen` → `impact` / `xc3sprog`）
+    - **段階的な運用展開**:
+      - **Step A（ローカル CLI 完結）**: LogicFlow から書き出した ZIP を展開し、ISE 14.7 環境で `./build.sh` を 1 回実行するだけで `.bit` 生成〜書き込みまで完了させる（VM 上の ISE GUI 操作をゼロにする）。
+      - **Step B（学科内 ISE ビルドサーバ連携・任意）**: XC3S50AN は回路規模が極小（704 スライス）で ISE CLI 合成が数秒で完了するため、学科内 Linux サーバ 1 台に ISE 14.7 を常駐させて `.v` + `.ucf` → `.bit` を返す構成をとれば、学生 PC 側からの VMware 撤廃も視野に入る。
 - **将来オプション検証項目：Optional Cloud Sync ＆ URL 共有（Cloudflare Workers + D1 + R2）**
   - **背景**: PC・iPad・スマートフォン間で同一アカウントの作業状態（開いているタブ構成 `openTabIds` / `activeCircuitId` を含むプロジェクト JSON）をシームレスに同期したい需要がある。
   - **Local-First 原則（[`scope.md`](./scope.md) との両立）**:
@@ -147,7 +158,7 @@ Web 版と VSCode 拡張のコード重複（フォーク分岐による保守�
 1. **Phase 1 — LogicFlow 本体 安定化（現在）**
    - バグ修正・操作性改善・テスト拡充を継続し、`v1.0` 相当の完成度を目指す。
    - `src/core/` と `src/canvas/` の責務分離を維持する。
-   - （オプション検証）対象 FPGA ファミリ確認後、ボードプロファイル JSON ＋ `.v`/`.xdc`（または `.ucf`）/`Tcl` 一式エクスポートのプロトタイプを検証する。
+   - （オプション検証）**XC3S50AN (Spartan-3AN) + Xilinx ISE 14.7** 向けに、ボードプロファイル JSON ＋ Verilog-2001 `.v` / `.ucf` / CLI 合成スクリプト（`xst` → `ngdbuild` → `map` → `par` → `bitgen`）一式エクスポートのプロトタイプを検証する（必要に応じて学科内 ISE ビルドサーバ連携も検討）。
    - （オプション検証・`v1.0` 以降）Cloudflare Workers + D1 + R2（基本 2 サービス構成）を用いた完全任意の Local-First クラウド同期（作業タブ含む構造化 JSON 同期）および先行導入も可能な URL スナップショット共有機能を検証する。
 2. **Phase 2 — LogicFlow Visualizer for VSCode 開発**
    - 現行リポジトリを TS モノレポ（`packages/` + `apps/`）へ再編し、`apps/vscode` を追加する。

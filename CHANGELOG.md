@@ -6,6 +6,17 @@
 
 ---
 
+## 2026-12-01 — v0.23-r0.0 Verilog-2001 全合成コンポーネントエクスポート対応 ＆ XC3S50AN / ISE 14.7 FPGA 方針反映
+
+### 実施内容
+
+- **`exportVerilog` を Xilinx ISE 14.7 (`xst`) 互換の純粋 Verilog-2001 (IEEE 1364-2001) 全ゲート対応へ大幅拡張** (`src/core/hdl.ts`):
+  - 従来コメント出力に留まっていた **組合せマクロ**（`DEMUX`, `DECODER`, `COMPARATOR`, `SPLITTER` の分割・結合, `IFACE_BUNDLE` の Pack・Unpack）、**順序回路**（`D_FF`, `JK_FF`, `T_FF`, `REGISTER`, `COUNTER`）、**ラッチ**（`D_LATCH`, `SR_LATCH`）、および **メモリ**（LUT `case` 形式の `ROM`, 分散 RAM 配列 + `initial` + 同期 `we` の `RAM`）をすべて合成可能な Verilog-2001 (`wire`/`reg`/`always @(posedge ...)`/`always @(*)`) として出力できるようになりました。
+  - `wire`/`reg` 宣言をモジュール先頭へ整理し、未接続出力に対する未宣言 `unused_*` 参照を根絶（部分接続の `HALF_ADDER`/`FULL_ADDER`/`ADDER` も最適化）、ポート無しモジュールの `module Name;` 出力、識別子重複の自動回避、アクティブロー上線表記 (`~{RST}` → `RST_n`) に対応しました。
+  - 包括的なエクスポート構文検証および順序・組合せ回路のラウンドトリップ再インポート＆シミュレーションテストを追加しました (`tests/verilog_export.test.ts`)。
+- **教育向け FPGA エクスポート構想を XC3S50AN (Spartan-3AN) + ISE 14.7 向けに具体化** (`docs/roadmap.md`, `docs/features.md`):
+  - ターゲット FPGA チップ（`XC3S50AN`）の前提に基づき、Verilog-2001 (`.v`) + `.ucf` 制約 + ISE 14.7 CLI 一括合成スクリプト（`xst` → `ngdbuild` → `map` → `par` → `bitgen` → `impact`/`xc3sprog`）および任意の学科内 ISE ビルドサーバ連携方針をロードマップへ反映しました。
+
 ## 2026-12-01 — v0.22-r6.0 HDL 合成スプリッタの連続未使用ビット統合最適化
 
 ### 実施内容
