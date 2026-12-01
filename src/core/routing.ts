@@ -308,77 +308,196 @@ export function createBatchWireRouter(
       }
 
       const buildFallbackRoute = (): Point[] => {
-        const midX = findFreeChannelX(
-          Math.round((gx0 + gx1) / 2),
-          gy0,
-          gy1,
-          0,
-          0,
-          undefined,
-          startKey,
-          endKey,
-        );
-        const midGx = Math.round(midX / g);
-        let hitsObstacle = gx1 < gx0;
-        if (!hitsObstacle) {
-          const checkH = (xA: number, xB: number, y: number) => {
-            for (let x = Math.min(xA, xB); x <= Math.max(xA, xB); x++) {
-              const k = packCell(x, y);
-              if (k !== startKey && k !== endKey && blockedCells.has(k)) return true;
+        const checkH = (xA: number, xB: number, y: number) => {
+          for (let x = Math.min(xA, xB); x <= Math.max(xA, xB); x++) {
+            const k = packCell(x, y);
+            if (k !== startKey && k !== endKey && blockedCells.has(k)) return true;
+          }
+          return false;
+        };
+        const checkV = (x: number, yA: number, yB: number) => {
+          for (let y = Math.min(yA, yB); y <= Math.max(yA, yB); y++) {
+            const k = packCell(x, y);
+            if (k !== startKey && k !== endKey && blockedCells.has(k)) return true;
+          }
+          return false;
+        };
+        const countHOverlap = (xA: number, xB: number, y: number) => {
+          let n = 0;
+          const lo = Math.min(xA, xB);
+          const hi = Math.max(xA, xB);
+          for (let x = lo; x < hi; x++) {
+            if (usedHoriz.has(packCell(x, y))) n++;
+          }
+          return n;
+        };
+        const countVOverlap = (x: number, yA: number, yB: number) => {
+          let n = 0;
+          const lo = Math.min(yA, yB);
+          const hi = Math.max(yA, yB);
+          for (let y = lo; y < hi; y++) {
+            if (usedVert.has(packCell(x, y))) n++;
+          }
+          return n;
+        };
+
+        // 1. For forward connections (gx1 >= gx0), try clean obstacle-free 3-segment Z-routes across [gx0..gx1]
+        if (gx1 >= gx0) {
+          const midCenter = Math.round((gx0 + gx1) / 2);
+          const maxSpan = Math.max(midCenter - gx0, gx1 - midCenter);
+          let bestZMidGx: number | null = null;
+          let bestZScore = Infinity;
+          for (let delta = 0; delta <= maxSpan; delta++) {
+            const cands = delta === 0 ? [midCenter] : [midCenter - delta, midCenter + delta];
+            for (const candGx of cands) {
+              if (candGx < gx0 || candGx > gx1) continue;
+              if (
+                checkH(gx0, candGx, gy0) ||
+                checkV(candGx, gy0, gy1) ||
+                checkH(candGx, gx1, gy1)
+              ) {
+                continue;
+              }
+              const overlap =
+                countHOverlap(gx0, candGx, gy0) +
+                countVOverlap(candGx, gy0, gy1) +
+                countHOverlap(candGx, gx1, gy1);
+              const score = overlap * 100 + delta;
+              if (score < bestZScore) {
+                bestZScore = score;
+                bestZMidGx = candGx;
+                if (overlap === 0) break;
+              }
             }
-            return false;
-          };
-          const checkV = (x: number, yA: number, yB: number) => {
-            for (let y = Math.min(yA, yB); y <= Math.max(yA, yB); y++) {
-              const k = packCell(x, y);
-              if (k !== startKey && k !== endKey && blockedCells.has(k)) return true;
-            }
-            return false;
-          };
-          hitsObstacle =
-            checkH(gx0, midGx, gy0) || checkV(midGx, gy0, gy1) || checkH(midGx, gx1, gy1);
+            if (bestZMidGx !== null && bestZScore < 100) break;
+          }
+          if (bestZMidGx !== null) {
+            const midX = bestZMidGx * g;
+            return simplifyPolyline([
+              start,
+              sStub,
+              { x: midX, y: sStub.y },
+              { x: midX, y: eStub.y },
+              eStub,
+              end,
+            ]);
+          }
         }
 
-        if (!hitsObstacle) {
-          return simplifyPolyline([
-            start,
-            sStub,
-            { x: midX, y: sStub.y },
-            { x: midX, y: eStub.y },
-            eStub,
-            end,
-          ]);
-        }
-
+        // 2. Search outward from the wire's own Y for the NEAREST obstacle-free local horizontal corridor!
+        //    This keeps local feedback loops and multi-column wires inside GAP_Y corridors instead of jumping
+        //    all the way to the extreme top or bottom of the circuit.
+        const exitPref: -1 | 0 | 1 = sd.x > 0 ? 1 : sd.x < 0 ? -1 : 0;
+        const entryPref: -1 | 0 | 1 = ed.x > 0 ? 1 : ed.x < 0 ? -1 : 0;
+        const centerGy = Math.round((gy0 + gy1) / 2);
         const topGy = obsMinGy - 2;
         const botGy = obsMaxGy + 2;
+        const maxRadius = Math.max(Math.abs(centerGy - topGy), Math.abs(botGy - centerGy));
+        const roughMinGx = Math.min(gx0, gx1);
+        const roughMaxGx = Math.max(gx0, gx1);
+
+        let bestRoute: Point[] | null = null;
+        let bestScore = Infinity;
+
+        for (let r = 0; r <= maxRadius; r++) {
+          // Stop as soon as even the minimum possible vertical detour exceeds our best clean route
+          if (bestRoute && r * 2 >= bestScore) break;
+          const candGys = r === 0 ? [centerGy] : [centerGy - r, centerGy + r];
+          for (const candGy of candGys) {
+            if (candGy < topGy || candGy > botGy) continue;
+            const minDetour = Math.abs(gy0 - candGy) + Math.abs(gy1 - candGy);
+            if (minDetour >= bestScore) continue;
+            // Fast horizontal pre-reject before expensive channel searches
+            if (checkH(roughMinGx, roughMaxGx, candGy)) continue;
+
+            const exitX = findFreeChannelX(
+              gx0,
+              gy0,
+              candGy,
+              exitPref,
+              exitPref,
+              gy0,
+              startKey,
+              endKey,
+            );
+            const entryX = findFreeChannelX(
+              gx1,
+              candGy,
+              gy1,
+              entryPref,
+              entryPref,
+              gy1,
+              startKey,
+              endKey,
+            );
+            const exitGx = Math.round(exitX / g);
+            const entryGx = Math.round(entryX / g);
+
+            if (
+              checkH(gx0, exitGx, gy0) ||
+              checkV(exitGx, gy0, candGy) ||
+              checkH(exitGx, entryGx, candGy) ||
+              checkV(entryGx, candGy, gy1) ||
+              checkH(entryGx, gx1, gy1)
+            ) {
+              continue;
+            }
+
+            const overlap =
+              countHOverlap(exitGx, entryGx, candGy) +
+              countVOverlap(exitGx, gy0, candGy) +
+              countVOverlap(entryGx, candGy, gy1);
+            const extraHoriz = Math.abs(exitGx - gx0) + Math.abs(entryGx - gx1);
+            const score = minDetour + extraHoriz + overlap * 8;
+            if (score < bestScore) {
+              bestScore = score;
+              const trackY = candGy * g;
+              bestRoute = simplifyPolyline([
+                start,
+                sStub,
+                { x: exitX, y: sStub.y },
+                { x: exitX, y: trackY },
+                { x: entryX, y: trackY },
+                { x: entryX, y: eStub.y },
+                eStub,
+                end,
+              ]);
+            }
+          }
+          if (bestRoute && bestScore <= r * 2 + 4) break;
+        }
+
+        if (bestRoute) return bestRoute;
+
         const distTop = Math.abs(gy0 - topGy) + Math.abs(gy1 - topGy);
         const distBot = Math.abs(gy0 - botGy) + Math.abs(gy1 - botGy);
         return distTop <= distBot ? buildDetourRoute(topGy, -1) : buildDetourRoute(botGy, 1);
       };
 
-      const margin = 8;
+      // Local A* search window around the wire's own endpoints (NOT the full height of the entire circuit!)
+      const marginX = fastMode ? 4 : 8;
+      const marginY = fastMode ? 6 : 14;
       const minGx =
         startSide === 'right' && gx1 >= gx0
-          ? gx0
+          ? gx0 - 2
           : endSide === 'right' && gx1 <= gx0
-            ? gx1
-            : Math.min(gx0, gx1) - margin;
+            ? gx1 - 2
+            : Math.min(gx0, gx1) - marginX;
       const maxGx =
         endSide === 'left' && gx1 >= gx0
-          ? gx1
+          ? gx1 + 2
           : startSide === 'left' && gx1 <= gx0
-            ? gx0
-            : Math.max(gx0, gx1) + margin;
-      const minGy = Math.min(Math.min(gy0, gy1) - margin, obsMinGy - 3);
-      const maxGy = Math.max(Math.max(gy0, gy1) + margin, obsMaxGy + 3);
+            ? gx0 + 2
+            : Math.max(gx0, gx1) + marginX;
+      const minGy = Math.min(gy0, gy1) - marginY;
+      const maxGy = Math.max(gy0, gy1) + marginY;
 
       const gridW = maxGx - minGx + 1;
       const gridH = maxGy - minGy + 1;
-      const astarLimit = fastMode ? 2400 : 9000;
+      const astarLimit = fastMode ? 2400 : 12000;
       if (
         gridW * gridH > astarLimit ||
-        (fastMode && Math.abs(gx1 - gx0) + Math.abs(gy1 - gy0) > 45)
+        (fastMode && Math.abs(gx1 - gx0) + Math.abs(gy1 - gy0) > 55)
       ) {
         const pts = buildFallbackRoute();
         recordWirePoints(pts);
@@ -453,7 +572,7 @@ export function createBatchWireRouter(
 
       let foundState = -1;
       let expanded = 0;
-      const MAX_EXPAND = fastMode ? 1200 : 6500;
+      const MAX_EXPAND = fastMode ? 1200 : 8000;
       const midGx = (gx0 + gx1) / 2;
       const halfSpanX = Math.max(1, Math.abs(gx1 - gx0) / 2);
       const hasChannelRoom = Math.abs(gx1 - gx0) >= 3 && gy0 !== gy1;
@@ -517,7 +636,7 @@ export function createBatchWireRouter(
       }
 
       let pts: Point[];
-      if (foundState !== -1) {
+      if (foundState !== -1 && bestCost[foundState] < 240) {
         const gridPts: Point[] = [];
         let curSt = foundState;
         while (curSt !== -1) {

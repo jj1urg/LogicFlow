@@ -1319,9 +1319,9 @@ endmodule`;
     }
   });
 
-  it('19. synthesizes complex SystemVerilog always_ff with $clog2, for-loops, 1D/2D arrays, and indexed part-select (docs/test_hdl/fm_ip/cic_decimator.sv)', () => {
+  it('19. synthesizes complex SystemVerilog always_ff with $clog2, for-loops, 1D/2D arrays, and indexed part-select (docs/test_hdl/fm_hdl/cic_decimator.sv)', () => {
     const src = readFileSync(
-      join(process.cwd(), 'docs', 'test_hdl', 'fm_ip', 'cic_decimator.sv'),
+      join(process.cwd(), 'docs', 'test_hdl', 'fm_hdl', 'cic_decimator.sv'),
       'utf-8',
     );
     const res = importVerilogToCircuits(src);

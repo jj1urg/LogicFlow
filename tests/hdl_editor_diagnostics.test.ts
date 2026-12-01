@@ -151,7 +151,7 @@ describe('HDL Static Syntax Diagnostics Validator', () => {
       }
     }
 
-    const cicPath = path.resolve(process.cwd(), 'docs/test_hdl/fm_ip/cic_decimator.sv');
+    const cicPath = path.resolve(process.cwd(), 'docs/test_hdl/fm_hdl/cic_decimator.sv');
     if (fs.existsSync(cicPath)) {
       const content = fs.readFileSync(cicPath, 'utf8');
       const errs = validateHdlSource(content).filter((d) => d.severity === 'error');

@@ -3039,10 +3039,11 @@ function isGlobalDistributionNet(
 ): boolean {
   if (entry.sinks.length < 2) return false;
   if (GLOBAL_RAIL_NET_RE.test(netName)) return true;
-  // Any MODULE_IN fanning out to 3+ modules/gates is treated as a global top-rail bus (e.g. clk, rst, global en)
+  // A MODULE_IN fanning out to 3+ SUBCIRCUIT blocks acts as a global top-rail bus (e.g. clk/rst/global en)
   if (
     entry.sinks.length >= 3 &&
-    entry.drivers.some((d) => gateById.get(d.gateId)?.type === 'MODULE_IN')
+    entry.drivers.some((d) => gateById.get(d.gateId)?.type === 'MODULE_IN') &&
+    entry.sinks.filter((s) => gateById.get(s.gateId)?.type === 'SUBCIRCUIT').length >= 3
   ) {
     return true;
   }
@@ -3084,18 +3085,9 @@ function autoLayoutGates(
     if (entry.drivers.length > 0 && entry.sinks.length > 0) {
       for (const drv of entry.drivers) {
         const srcId = drv.gateId;
-        const srcGate = gateById.get(srcId);
         for (const sink of entry.sinks) {
           const dstId = sink.gateId;
           if (srcId === dstId) continue;
-          // Break direct sequential register feedback edges early
-          if (
-            srcGate &&
-            (srcGate.type === 'D_FF' || srcGate.type === 'REGISTER') &&
-            gateById.get(dstId)?.type !== 'MODULE_OUT'
-          ) {
-            continue;
-          }
           rawSuccs.get(srcId)?.add(dstId);
         }
       }
@@ -3148,7 +3140,7 @@ function autoLayoutGates(
     else layer.set(g.id, 1);
   }
 
-  const maxRelax = Math.min(gates.length + 2, 16);
+  const maxRelax = Math.min(gates.length + 2, 36);
   for (let pass = 0; pass < maxRelax; pass++) {
     let changed = false;
     for (const g of gates) {
@@ -3296,7 +3288,8 @@ function autoLayoutGates(
     colTotalH.set(l, totalH);
   }
 
-  // Count how many data nets cross the vertical gap immediately right of each layer l
+  // Count how many data wires actually start/end across the vertical gap immediately right of each layer l
+  // (horizontal pass-through wires use GAP_Y tracks rather than vertical channel tracks!)
   const crossingRightOf = new Map<number, number>();
   for (const [netName, entry] of netPinMap.entries()) {
     if (isGlobalDistributionNet(netName, entry, gateById)) continue;
@@ -3305,10 +3298,13 @@ function autoLayoutGates(
       const lSrc = layer.get(drv.gateId) ?? 0;
       for (const sink of entry.sinks) {
         const lDst = layer.get(sink.gateId) ?? 0;
+        if (lSrc === lDst) continue;
         const lMin = Math.min(lSrc, lDst);
         const lMax = Math.max(lSrc, lDst);
-        for (let cl = lMin; cl < lMax; cl++) {
-          crossingRightOf.set(cl, (crossingRightOf.get(cl) ?? 0) + 1);
+        // Only the exit channel of lMin and entry channel of lMax need vertical routing tracks
+        crossingRightOf.set(lMin, (crossingRightOf.get(lMin) ?? 0) + 1);
+        if (lMax - 1 !== lMin) {
+          crossingRightOf.set(lMax - 1, (crossingRightOf.get(lMax - 1) ?? 0) + 1);
         }
       }
     }
@@ -3361,9 +3357,12 @@ function autoLayoutGates(
     }
 
     const crossingWires = crossingRightOf.get(l) ?? 0;
+    const hasSubcircuit = list.some((g) => g.type === 'SUBCIRCUIT');
+    const minChan = hasSubcircuit ? 160 : 100;
+    const maxChan = hasSubcircuit ? 360 : 240;
     const channelX = Math.min(
-      360,
-      Math.max(160, snapToGrid(120 + crossingWires * GRID_SIZE, GRID_SIZE)),
+      maxChan,
+      Math.max(minChan, snapToGrid(80 + crossingWires * 16, GRID_SIZE)),
     );
     curLeftX = centerX + colW / 2 + channelX;
   }
@@ -4415,35 +4414,30 @@ export function importVerilogFilesToCircuits(
         const isFeedback = fromInfo.pos.x >= toInfo.pos.x - GRID_SIZE;
         const skipsOverGate =
           !isFeedback && hasInterveningGate(fromRef.gateId, toRef.gateId, fromInfo.pos, toInfo.pos);
+        const fromGate = gateMap.get(fromRef.gateId);
+        const toGate = gateMap.get(toRef.gateId);
+        const isMacroSubcircuitFeedback =
+          isFeedback && fromGate?.type === 'SUBCIRCUIT' && toGate?.type === 'SUBCIRCUIT';
 
         let preferredDetourY: number | undefined;
         let allowSharedDetourY = false;
 
         if (isGlobalNet) {
-          // Only detour global CLK/RST wires onto the shared top rail when an intermediate module blocks direct routing!
+          // Route blocked global CLK/RST wires cleanly onto a single shared top trunk rail
           if (isFeedback || skipsOverGate) {
             preferredDetourY = ensureGlobalRailY();
             allowSharedDetourY = true;
           }
-        } else if (isFeedback) {
-          // Right-to-left feedback loop (e.g. CPU WB->RF or ALU->PC): detour cleanly below all modules!
+        } else if (isMacroSubcircuitFeedback) {
+          // Right-to-left macro SUBCIRCUIT feedback loop (e.g. CPU WB->RF or EX->PC): detour cleanly below modules
           preferredDetourY = snapToGrid(
             layoutBottomY + 60 + bottomRailIndex++ * GRID_SIZE,
             GRID_SIZE,
           );
           allowSharedDetourY = false;
-        } else if (skipsOverGate) {
-          // Long forward wire jumping across intermediate modules: detour cleanly above or below!
-          const distTop =
-            Math.abs(fromInfo.pos.y - layoutTopY) + Math.abs(toInfo.pos.y - layoutTopY);
-          const distBot =
-            Math.abs(fromInfo.pos.y - layoutBottomY) + Math.abs(toInfo.pos.y - layoutBottomY);
-          preferredDetourY =
-            distTop < distBot
-              ? snapToGrid(layoutTopY - 40 - topRailIndex++ * GRID_SIZE, GRID_SIZE)
-              : snapToGrid(layoutBottomY + 60 + bottomRailIndex++ * GRID_SIZE, GRID_SIZE);
-          allowSharedDetourY = false;
         }
+        // Local register/gate feedback loops and normal forward wires route locally via A* / nearest open corridor
+        // instead of detouring all the way to the extreme top or bottom of the canvas!
 
         const pts = batchRouter.route(fromInfo.pos, toInfo.pos, {
           startSide: fromInfo.side,
