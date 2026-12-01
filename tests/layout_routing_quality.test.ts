@@ -210,4 +210,165 @@ describe('HDL Auto-Layout & Wire Routing Quality (cic_decimator.sv)', () => {
     const trunkX = getVertXs(w1)[0];
     expect(getVertXs(wOther)).not.toContain(trunkX);
   });
+
+  it('minimizes bends for perpendicular pins, free-end previews, and straight crossings', () => {
+    const circ: CircuitDocument = { id: 'c_bend', name: 'MinBend', gates: [], wires: [] };
+
+    // 1. Perpendicular pins (right -> top) should produce a clean 1-bend L-route (3 points), not a 3-bend Z-route
+    const lRoute = routeWire(
+      { x: 100, y: 100 },
+      { x: 300, y: 220 },
+      { startSide: 'right', endSide: 'top', circuit: circ, routeMode: 'grid' },
+    );
+    expect(lRoute.length).toBe(3);
+
+    // 2. Preview to empty grid cell (endSide = undefined) should also take a clean 1-bend L-route
+    const previewL = routeWire(
+      { x: 100, y: 100 },
+      { x: 280, y: 200 },
+      { startSide: 'right', endSide: undefined, circuit: circ, routeMode: 'grid' },
+    );
+    expect(previewL.length).toBe(3);
+
+    // 3. Crossing a single perpendicular foreign wire should stay straight (0 bends) rather than dog-legging
+    circ.wires.push({
+      id: 'blocker_v',
+      from: { gateId: 'otherA', pinId: 'out' },
+      to: { gateId: 'otherB', pinId: 'in' },
+      points: [
+        { x: 200, y: 40 },
+        { x: 200, y: 200 },
+      ],
+      routeMode: 'grid',
+    });
+    const straightCross = routeWire(
+      { x: 100, y: 120 },
+      { x: 300, y: 120 },
+      {
+        startSide: 'right',
+        endSide: 'left',
+        circuit: circ,
+        routeMode: 'grid',
+        from: { gateId: 'g1', pinId: 'out' },
+        to: { gateId: 'g2', pinId: 'in' },
+      },
+    );
+    expect(straightCross.length).toBe(2);
+  });
+
+  it('gently prefers 1-grid side-by-side parallel routing for different nets without causing detours', () => {
+    const circ: CircuitDocument = { id: 'c_par', name: 'Parallel', gates: [], wires: [] };
+    // Existing net A has a vertical wire at x = 200 (y = 100..260)
+    circ.wires.push({
+      id: 'netA',
+      from: { gateId: 'a1', pinId: 'out' },
+      to: { gateId: 'a2', pinId: 'in' },
+      points: [
+        { x: 100, y: 100 },
+        { x: 200, y: 100 },
+        { x: 200, y: 260 },
+        { x: 300, y: 260 },
+      ],
+      routeMode: 'grid',
+    });
+
+    // Net B in the same corridor: all vertical tracks have 2 bends; it should pack neatly 1 grid cell (20px) beside x=200
+    const netB = routeWire(
+      { x: 100, y: 120 },
+      { x: 320, y: 280 },
+      {
+        startSide: 'right',
+        endSide: 'left',
+        circuit: circ,
+        routeMode: 'grid',
+        from: { gateId: 'b1', pinId: 'out' },
+        to: { gateId: 'b2', pinId: 'in' },
+      },
+    );
+    const netBVertXs = netB
+      .slice(0, -1)
+      .filter((p, i) => Math.abs(p.x - netB[i + 1].x) < 0.5 && Math.abs(p.y - netB[i + 1].y) >= 20)
+      .map((p) => Math.round(p.x));
+    expect(netBVertXs.length).toBe(1);
+    expect(Math.abs(netBVertXs[0] - 200)).toBe(20);
+
+    // A distant straight horizontal wire (net C) must NOT detour just to hug net A's horizontal segment
+    const netC = routeWire(
+      { x: 100, y: 20 },
+      { x: 360, y: 20 },
+      {
+        startSide: 'right',
+        endSide: 'left',
+        circuit: circ,
+        routeMode: 'grid',
+        from: { gateId: 'c1', pinId: 'out' },
+        to: { gateId: 'c2', pinId: 'in' },
+      },
+    );
+    expect(netC.length).toBe(2);
+    expect(netC.every((p) => Math.abs(p.y - 20) < 0.5)).toBe(true);
+  });
+
+  it('matches same-net trunk sharing across T-junction chains for both preview and commit', () => {
+    const circ: CircuitDocument = { id: 'c_tchain', name: 'TJunctionChain', gates: [], wires: [] };
+    const pinA = { gateId: 'gA', pinId: 'out' };
+    const pinB = { gateId: 'gB', pinId: 'in' };
+    const pinC = { gateId: 'gC', pinId: 'in' };
+    const pinD = { gateId: 'gD', pinId: 'in' };
+
+    // w1 connects pinA -> pinB with a vertical trunk at x = 180
+    const w1Pts = routeWire(
+      { x: 100, y: 100 },
+      { x: 260, y: 220 },
+      {
+        startSide: 'right',
+        endSide: 'left',
+        circuit: circ,
+        routeMode: 'grid',
+        from: pinA,
+        to: pinB,
+      },
+    );
+    circ.wires.push({ id: 'w1', from: pinA, to: pinB, points: w1Pts, routeMode: 'grid' });
+    const trunkX = Math.round(
+      w1Pts.find(
+        (p, i) =>
+          i < w1Pts.length - 1 &&
+          Math.abs(p.x - w1Pts[i + 1].x) < 0.5 &&
+          Math.abs(p.y - w1Pts[i + 1].y) >= 20,
+      )!.x,
+    );
+
+    // w2 connects pinC -> T-junction on w1's vertical trunk (no `to` PinRef, only coordinate T-junction)
+    circ.wires.push({
+      id: 'w2',
+      from: pinC,
+      points: [
+        { x: 260, y: 140 },
+        { x: trunkX, y: 140 },
+      ],
+      routeMode: 'grid',
+    });
+
+    // Preview/commit wire starting from pinC to pinD should recognize w1 via T-junction and share w1's trunk
+    const w3Pts = routeWire(
+      { x: 100, y: 100 },
+      { x: 260, y: 180 },
+      {
+        startSide: 'right',
+        endSide: 'left',
+        circuit: circ,
+        routeMode: 'grid',
+        from: pinC,
+        to: pinD,
+      },
+    );
+    const w3VertXs = w3Pts
+      .slice(0, -1)
+      .filter(
+        (p, i) => Math.abs(p.x - w3Pts[i + 1].x) < 0.5 && Math.abs(p.y - w3Pts[i + 1].y) >= 20,
+      )
+      .map((p) => Math.round(p.x));
+    expect(w3VertXs).toEqual([trunkX]);
+  });
 });

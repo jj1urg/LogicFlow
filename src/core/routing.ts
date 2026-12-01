@@ -12,9 +12,44 @@ function pinRefKey(ref?: PinRef): string | null {
   return ref ? `${ref.gateId}:${ref.pinId}` : null;
 }
 
+function pointOnWireSegments(pt: Point, wire: Wire, tol = 1.0): boolean {
+  const pts = wire.points;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const minX = Math.min(a.x, b.x) - tol;
+    const maxX = Math.max(a.x, b.x) + tol;
+    const minY = Math.min(a.y, b.y) - tol;
+    const maxY = Math.max(a.y, b.y) + tol;
+    if (pt.x < minX || pt.x > maxX || pt.y < minY || pt.y > maxY) continue;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 1e-6) {
+      if (Math.hypot(pt.x - a.x, pt.y - a.y) <= tol) return true;
+      continue;
+    }
+    const t = Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq));
+    const px = a.x + t * dx;
+    const py = a.y + t * dy;
+    if (Math.hypot(pt.x - px, pt.y - py) <= tol) return true;
+  }
+  return false;
+}
+
+function wiresShareJunction(a: Wire, b: Wire): boolean {
+  if (a.points.length < 2 || b.points.length < 2) return false;
+  const aStart = a.points[0];
+  const aEnd = a.points[a.points.length - 1];
+  if (pointOnWireSegments(aStart, b) || pointOnWireSegments(aEnd, b)) return true;
+  const bStart = b.points[0];
+  const bEnd = b.points[b.points.length - 1];
+  return pointOnWireSegments(bStart, a) || pointOnWireSegments(bEnd, a);
+}
+
 /**
  * Find all existing wire IDs that belong to the same electrical topology / net
- * as a wire connecting `from`, `to`, and/or `netLabel`.
+ * as a wire connecting `from`, `to`, and/or `netLabel` (including T-junction chains).
  */
 function collectSameNetWireIds(
   wires: Wire[],
@@ -24,6 +59,7 @@ function collectSameNetWireIds(
   ignoreWireId?: string,
 ): Set<string> {
   const sameIds = new Set<string>();
+  const sameWires: Wire[] = [];
   const targetPins = new Set<string>();
   const targetLabels = new Set<string>();
   const fk = pinRefKey(from);
@@ -42,12 +78,21 @@ function collectSameNetWireIds(
       const wfk = pinRefKey(w.from);
       const wtk = pinRefKey(w.to);
       const wl = w.netLabel?.trim();
-      const matches =
+      let matches =
         (wfk !== null && targetPins.has(wfk)) ||
         (wtk !== null && targetPins.has(wtk)) ||
         (Boolean(wl) && targetLabels.has(wl!));
+      if (!matches && sameWires.length > 0) {
+        for (const sw of sameWires) {
+          if (wiresShareJunction(w, sw)) {
+            matches = true;
+            break;
+          }
+        }
+      }
       if (matches) {
         sameIds.add(w.id);
+        sameWires.push(w);
         if (wfk) targetPins.add(wfk);
         if (wtk) targetPins.add(wtk);
         if (wl) targetLabels.add(wl);
@@ -57,6 +102,46 @@ function collectSameNetWireIds(
   }
   return sameIds;
 }
+
+/** A* direction codes: 0 = right (+x), 1 = left (-x), 2 = down (+y), 3 = up (-y), 4 = none */
+function sideToOutDir(side?: PinSide): number {
+  switch (side) {
+    case 'right':
+      return 0;
+    case 'left':
+      return 1;
+    case 'bottom':
+      return 2;
+    case 'top':
+      return 3;
+    default:
+      return 4;
+  }
+}
+
+/** Direction of the final stub segment entering a pin on `side` (opposite of `sideToOutDir`). */
+function sideToInDir(side?: PinSide): number {
+  switch (side) {
+    case 'left':
+      return 0;
+    case 'right':
+      return 1;
+    case 'top':
+      return 2;
+    case 'bottom':
+      return 3;
+    default:
+      return 4;
+  }
+}
+
+// Shared A* routing cost constants (keep all step costs >= 1.0 for Manhattan heuristic admissibility)
+const SAME_NET_STEP_COST = 1.0;
+const PARALLEL_ADJ_STEP_COST = 1.25; // Slight (-0.10) preference for neat side-by-side bus bundling
+const EMPTY_STEP_COST = 1.35;
+const BEND_PENALTY = 2.4; // Strongly prefer minimum-bend orthogonal paths
+const FOREIGN_CROSSING_PENALTY = 2.2;
+const FOREIGN_OVERLAP_PENALTY = 85;
 
 function sideDir(side?: PinSide): Point {
   switch (side) {
@@ -692,7 +777,9 @@ export function createBatchWireRouter(
       const dyArr = [0, 0, 1, -1];
       const startCell = (gy0 - minGy) * gridW + (gx0 - minGx);
       const goalCell = (gy1 - minGy) * gridW + (gx1 - minGx);
-      const startState = startCell * 5 + 4;
+      const initDir = sideToOutDir(startSide);
+      const endArrivalDir = sideToInDir(endSide);
+      const startState = startCell * 5 + initDir;
       bestCost[startState] = 0;
       heapPush(startState, 0, Math.abs(gx1 - gx0) + Math.abs(gy1 - gy0));
 
@@ -701,7 +788,9 @@ export function createBatchWireRouter(
       const MAX_EXPAND = fastMode ? 1200 : 8000;
       const midGx = (gx0 + gx1) / 2;
       const halfSpanX = Math.max(1, Math.abs(gx1 - gx0) / 2);
-      const hasChannelRoom = Math.abs(gx1 - gx0) >= 3 && gy0 !== gy1;
+      const startIsHoriz = startSide === 'left' || startSide === 'right';
+      const endIsHoriz = endSide === 'left' || endSide === 'right';
+      const hasChannelRoom = startIsHoriz && endIsHoriz && Math.abs(gx1 - gx0) >= 3 && gy0 !== gy1;
 
       while (heapState.length > 0 && expanded < MAX_EXPAND) {
         const { st, gCost } = heapPop();
@@ -730,30 +819,49 @@ export function createBatchWireRouter(
           const ny = nly + minGy;
           const nKey = packCell(nx, ny);
 
-          const segMap = d === 0 || d === 1 ? horizOwner : vertOwner;
+          const isHorizStep = d === 0 || d === 1;
+          const segMap = isHorizStep ? horizOwner : vertOwner;
           const segKeyCell = d === 0 || d === 2 ? curKey : nKey;
           const segOwner = segMap.get(segKeyCell);
           const sameNetSeg = segOwner === netId;
           const foreignSeg = segOwner !== undefined && segOwner !== netId;
 
-          // Same-net trunk segments cost 1.0 (admissible with Manhattan h), fresh empty segments cost 1.35:
-          // wires of the same net naturally merge onto a shared trunk with T-branches instead of stacking in parallel!
-          let stepCost = sameNetSeg ? 1.0 : 1.35;
-          if (curDir !== 4 && curDir !== d) stepCost += 0.65;
+          // Same-net trunk segments cost 1.0 (admissible with Manhattan h);
+          // fresh segments running 1-cell parallel adjacent to a foreign wire get a subtle -0.10 preference (1.25 vs 1.35)
+          // so buses pack neatly side-by-side without ever causing extra bends or detours.
+          let stepCost: number;
+          if (sameNetSeg) {
+            stepCost = SAME_NET_STEP_COST;
+          } else if (!foreignSeg) {
+            const adjDelta = isHorizStep ? 1 : COORD_STRIDE;
+            const adjForeignParallel =
+              isForeign(segMap, segKeyCell - adjDelta, netId) ||
+              isForeign(segMap, segKeyCell + adjDelta, netId);
+            stepCost = adjForeignParallel ? PARALLEL_ADJ_STEP_COST : EMPTY_STEP_COST;
+          } else {
+            stepCost = EMPTY_STEP_COST;
+          }
+
+          if (curDir !== 4 && curDir !== d) {
+            stepCost += d === (curDir ^ 1) ? BEND_PENALTY * 2 : BEND_PENALTY;
+          }
+          if (nCell === goalCell && endArrivalDir !== 4 && d !== endArrivalDir) {
+            stepCost += d === (endArrivalDir ^ 1) ? BEND_PENALTY * 2 : BEND_PENALTY;
+          }
           if (nKey !== startKey && nKey !== endKey && blockedCells.has(nKey)) {
             stepCost += BLOCKED_PENALTY;
           }
 
           if (foreignSeg) {
-            stepCost += 85;
+            stepCost += FOREIGN_OVERLAP_PENALTY;
           } else if (!sameNetSeg && isForeign(nodeOwner, nKey, netId)) {
-            stepCost += 2.2;
+            stepCost += FOREIGN_CROSSING_PENALTY;
           }
 
           if (!sameNetSeg && hasChannelRoom && (d === 2 || d === 3)) {
             const distRatio = Math.min(1.5, Math.abs(nx - midGx) / halfSpanX);
-            stepCost += distRatio * 0.45;
-            if (nx === gx0 || nx === gx1) stepCost += 0.9;
+            stepCost += distRatio * 0.35;
+            if (nx === gx0 || nx === gx1) stepCost += 0.7;
           }
 
           const ng = gCost + stepCost;
@@ -1238,7 +1346,9 @@ export function routeWire(
   const dyArr = [0, 0, 1, -1];
   const startCell = (gy0 - minGy) * gridW + (gx0 - minGx);
   const goalCell = (gy1 - minGy) * gridW + (gx1 - minGx);
-  const startState = startCell * 5 + 4;
+  const initDir = sideToOutDir(startSide);
+  const endArrivalDir = sideToInDir(endSide);
+  const startState = startCell * 5 + initDir;
   bestCost[startState] = 0;
   heapPush(startState, 0, Math.abs(gx1 - gx0) + Math.abs(gy1 - gy0));
 
@@ -1247,7 +1357,9 @@ export function routeWire(
   const MAX_EXPAND = 6500;
   const midGx = (gx0 + gx1) / 2;
   const halfSpanX = Math.max(1, Math.abs(gx1 - gx0) / 2);
-  const hasChannelRoom = Math.abs(gx1 - gx0) >= 3 && gy0 !== gy1;
+  const startIsHoriz = startSide === 'left' || startSide === 'right';
+  const endIsHoriz = endSide === 'left' || endSide === 'right';
+  const hasChannelRoom = startIsHoriz && endIsHoriz && Math.abs(gx1 - gx0) >= 3 && gy0 !== gy1;
 
   while (heapState.length > 0 && expanded < MAX_EXPAND) {
     const { st, gCost } = heapPop();
@@ -1269,30 +1381,47 @@ export function routeWire(
       if (nlx < 0 || nlx >= gridW || nly < 0 || nly >= gridH) continue;
 
       const nCell = nly * gridW + nlx;
+      const isHorizStep = d === 0 || d === 1;
+      const segIdx = d === 0 || d === 2 ? cell : nCell;
       // Check segment overlap via flat typed arrays (1 = foreign, 2 = same-net trunk, 3 = both)
-      const segFlag =
-        d === 0
-          ? usedHorizArr[cell]
-          : d === 1
-            ? usedHorizArr[nCell]
-            : d === 2
-              ? usedVertArr[cell]
-              : usedVertArr[nCell];
+      const segFlag = isHorizStep ? usedHorizArr[segIdx] : usedVertArr[segIdx];
       const sameNetSeg = segFlag === 2;
       const foreignSeg = (segFlag & 1) !== 0;
 
-      let stepCost = sameNetSeg ? 1.0 : 1.35;
-      if (curDir !== 4 && curDir !== d) stepCost += 0.65;
+      let stepCost: number;
+      if (sameNetSeg) {
+        stepCost = SAME_NET_STEP_COST;
+      } else if (!foreignSeg) {
+        let adjForeignParallel = false;
+        if (isHorizStep) {
+          if (ly > 0 && (usedHorizArr[segIdx - gridW] & 1) !== 0) adjForeignParallel = true;
+          else if (ly + 1 < gridH && (usedHorizArr[segIdx + gridW] & 1) !== 0)
+            adjForeignParallel = true;
+        } else {
+          if (lx > 0 && (usedVertArr[segIdx - 1] & 1) !== 0) adjForeignParallel = true;
+          else if (lx + 1 < gridW && (usedVertArr[segIdx + 1] & 1) !== 0) adjForeignParallel = true;
+        }
+        stepCost = adjForeignParallel ? PARALLEL_ADJ_STEP_COST : EMPTY_STEP_COST;
+      } else {
+        stepCost = EMPTY_STEP_COST;
+      }
+
+      if (curDir !== 4 && curDir !== d) {
+        stepCost += d === (curDir ^ 1) ? BEND_PENALTY * 2 : BEND_PENALTY;
+      }
+      if (nCell === goalCell && endArrivalDir !== 4 && d !== endArrivalDir) {
+        stepCost += d === (endArrivalDir ^ 1) ? BEND_PENALTY * 2 : BEND_PENALTY;
+      }
       if (blockedArr[nCell]) stepCost += 240;
 
-      if (foreignSeg) stepCost += 85;
-      else if (!sameNetSeg && (usedNodeArr[nCell] & 1) !== 0) stepCost += 2.2;
+      if (foreignSeg) stepCost += FOREIGN_OVERLAP_PENALTY;
+      else if (!sameNetSeg && (usedNodeArr[nCell] & 1) !== 0) stepCost += FOREIGN_CROSSING_PENALTY;
 
       if (!sameNetSeg && hasChannelRoom && (d === 2 || d === 3)) {
         const nx = nlx + minGx;
         const distRatio = Math.min(1.5, Math.abs(nx - midGx) / halfSpanX);
-        stepCost += distRatio * 0.45;
-        if (nx === gx0 || nx === gx1) stepCost += 0.9;
+        stepCost += distRatio * 0.35;
+        if (nx === gx0 || nx === gx1) stepCost += 0.7;
       }
 
       const ng = gCost + stepCost;

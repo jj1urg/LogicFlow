@@ -384,23 +384,54 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     };
   }, []);
 
-  // Compute live wire preview points
+  // Compute live wire preview points (mirrors committed addWire / extendFloatingWire net & routing rules)
   const wiringPreview: Point[] | null = React.useMemo(() => {
     if (!wiring) return null;
     const validFloatTarget =
       hoveredFloatingEnd && hoveredFloatingEnd.wire.id !== wiring.extendingWire?.wireId
         ? hoveredFloatingEnd
         : null;
-    const targetPt = hoveredPin
-      ? hoveredPin.pos
-      : validFloatTarget
-        ? validFloatTarget.pos
-        : project.settings.routeMode === 'grid'
-          ? {
-              x: snapToGrid(cursorWorld.x, project.settings.gridSize),
-              y: snapToGrid(cursorWorld.y, project.settings.gridSize),
-            }
-          : cursorWorld;
+    const validWireTarget =
+      !hoveredPin &&
+      !validFloatTarget &&
+      hoveredWire &&
+      hoveredWire.wire.id !== wiring.extendingWire?.wireId
+        ? hoveredWire
+        : null;
+
+    let targetPt: Point;
+    if (hoveredPin) {
+      targetPt = hoveredPin.pos;
+    } else if (validFloatTarget) {
+      targetPt = validFloatTarget.pos;
+    } else if (validWireTarget) {
+      const a = validWireTarget.wire.points[validWireTarget.segIndex];
+      const b = validWireTarget.wire.points[validWireTarget.segIndex + 1];
+      const proj = projectPointToSegment(cursorWorld, a, b);
+      if (project.settings.routeMode === 'grid') {
+        const gs = project.settings.gridSize;
+        if (Math.abs(a.y - b.y) < 0.5) {
+          const minX = Math.min(a.x, b.x);
+          const maxX = Math.max(a.x, b.x);
+          targetPt = { x: Math.max(minX, Math.min(maxX, snapToGrid(proj.x, gs))), y: a.y };
+        } else if (Math.abs(a.x - b.x) < 0.5) {
+          const minY = Math.min(a.y, b.y);
+          const maxY = Math.max(a.y, b.y);
+          targetPt = { x: a.x, y: Math.max(minY, Math.min(maxY, snapToGrid(proj.y, gs))) };
+        } else {
+          targetPt = { x: snapToGrid(proj.x, gs), y: snapToGrid(proj.y, gs) };
+        }
+      } else {
+        targetPt = proj;
+      }
+    } else if (project.settings.routeMode === 'grid') {
+      targetPt = {
+        x: snapToGrid(cursorWorld.x, project.settings.gridSize),
+        y: snapToGrid(cursorWorld.y, project.settings.gridSize),
+      };
+    } else {
+      targetPt = cursorWorld;
+    }
 
     if (project.settings.routeMode === 'free') {
       return simplifyPolyline([wiring.startPt, ...wiring.waypoints, targetPt]);
@@ -411,15 +442,49 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
       : validFloatTarget
         ? inferWireEndOutwardSide(validFloatTarget.wire.points, validFloatTarget.end)
         : undefined;
+    const targetPin = hoveredPin
+      ? { gateId: hoveredPin.gate.id, pinId: hoveredPin.pin.id }
+      : undefined;
+
+    if (wiring.extendingWire) {
+      const extWire = circuit.wires.find((w) => w.id === wiring.extendingWire!.wireId);
+      return routeWire(wiring.startPt, targetPt, {
+        startSide: wiring.startSide,
+        endSide,
+        circuit,
+        project,
+        routeMode: 'grid',
+        ignoreWireId: wiring.extendingWire.wireId,
+        from: extWire?.from,
+        to: targetPin ?? extWire?.to,
+        netLabel: extWire?.netLabel,
+      });
+    }
+
+    if (validFloatTarget) {
+      return routeWire(validFloatTarget.pos, wiring.startPt, {
+        startSide: inferWireEndOutwardSide(validFloatTarget.wire.points, validFloatTarget.end),
+        endSide: wiring.startSide,
+        circuit,
+        project,
+        routeMode: 'grid',
+        ignoreWireId: validFloatTarget.wire.id,
+        from: validFloatTarget.wire.from,
+        to: wiring.fromPin ?? validFloatTarget.wire.to,
+        netLabel: validFloatTarget.wire.netLabel,
+      });
+    }
+
     return routeWire(wiring.startPt, targetPt, {
       startSide: wiring.startSide,
       endSide,
       circuit,
       project,
       routeMode: 'grid',
-      ignoreWireId: wiring.extendingWire?.wireId,
+      from: wiring.fromPin,
+      to: targetPin,
     });
-  }, [wiring, hoveredPin, hoveredFloatingEnd, cursorWorld, circuit, project]);
+  }, [wiring, hoveredPin, hoveredFloatingEnd, hoveredWire, cursorWorld, circuit, project]);
 
   // Keep latest render parameters in a ref so ResizeObserver can repaint synchronously
   // BEFORE browser paint (eliminates 1-frame stretching during sidebar slide animations).
