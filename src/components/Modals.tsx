@@ -1307,7 +1307,7 @@ export const ShortcutsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =
                 エディタで構文診断・再論理合成ができます）。
               </li>
               <li>
-                <strong>ネットリスト エクスポート:</strong> 上部バーの「ネットリスト」から{' '}
+                <strong>ネットリスト エクスポート:</strong> 上部バーの「ネットリスト出力」から{' '}
                 <strong>
                   Verilog-2001 (<code>.v</code>)
                 </strong>

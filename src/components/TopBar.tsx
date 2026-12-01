@@ -251,25 +251,28 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           <div className="divider" />
 
-          <button className="pill-btn" onClick={onSaveProject} title="プロジェクトをJSON保存">
-            <Save size={14} />
-            <span>保存</span>
-          </button>
           <button
             className="pill-btn"
             onClick={() => openFileRef.current?.click()}
             title="保存したプロジェクト(.lcirc.json)を開く"
           >
             <FolderOpen size={14} />
-            <span>開く</span>
+            <span>プロジェクトを開く</span>
           </button>
+          <button className="pill-btn" onClick={onSaveProject} title="プロジェクトをJSON保存">
+            <Save size={14} />
+            <span>プロジェクト保存</span>
+          </button>
+
+          <div className="divider" />
+
           <button
             className="pill-btn"
             onClick={() => importModRef.current?.click()}
-            title="別ファイルをモジュールとして読み込む"
+            title="別ファイルを外部モジュールとして配置"
           >
             <GitBranch size={14} />
-            <span>外部モジュール</span>
+            <span>外部モジュール配置</span>
           </button>
           <button
             className="pill-btn"
@@ -286,7 +289,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             title="ネットリスト出力 (Verilog / JSON / DOT)"
           >
             <Share2 size={14} />
-            <span>ネットリスト</span>
+            <span>ネットリスト出力</span>
           </button>
           <button className="icon-btn" onClick={onLoadSample} title="サンプルプロジェクトを復元">
             <Sparkles size={15} />
