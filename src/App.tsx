@@ -178,6 +178,10 @@ export const App: React.FC = () => {
   }, [isTouchUi]);
 
   const handleNewHdlCircuit = useCallback(() => {
+    if (editLocked) {
+      store.showToast('実行モード中は新規モジュールを作成できません（「編集に戻る」で編集再開）');
+      return;
+    }
     const nonStubCount = Object.values(project.circuits).filter((c) => !c.isStub).length + 1;
     const raw = window.prompt(
       '新規 HDL モジュール名（英数字・アンダースコア）:',
@@ -189,7 +193,15 @@ export const App: React.FC = () => {
       setHdlSourceCircuitId(cid);
       setHdlAutoEditTrigger((n) => n + 1);
     }
-  }, [project.circuits, store]);
+  }, [editLocked, project.circuits, store]);
+
+  const handleOpenVerilogImport = useCallback(() => {
+    if (editLocked) {
+      store.showToast('実行モード中は HDL を読み込めません（「編集に戻る」で編集再開）');
+      return;
+    }
+    setShowVerilogModal(true);
+  }, [editLocked, store]);
   const WATCH_STORAGE_KEY = 'logicflow_watch_v1';
   const [livePopupPath, setLivePopupPath] = useState<string[] | null>(null);
   const [showWatchPanel, setShowWatchPanel] = useState(false);
@@ -659,7 +671,10 @@ export const App: React.FC = () => {
         onSaveProject={handleSaveProject}
         onLoadProjectFile={handleLoadProjectFile}
         onImportModuleFile={handleImportModuleFile}
-        onOpenVerilogImport={() => setShowVerilogModal(true)}
+        onNotifyEditLocked={(actionLabel) =>
+          store.showToast(`実行モード中は${actionLabel}できません（「編集に戻る」で編集再開）`)
+        }
+        onOpenVerilogImport={handleOpenVerilogImport}
         onOpenNetlistExport={() => setShowNetlistModal(true)}
         onOpenSymbolEditor={() => setShowSymbolModal(true)}
         onOpenHdlSource={(cid) => setHdlSourceCircuitId((cur) => (cur === cid ? null : cid))}
@@ -828,7 +843,7 @@ export const App: React.FC = () => {
                       <FileCode2 size={14} />
                       <span>新規HDL</span>
                     </button>
-                    <button className="pill-btn" onClick={() => setShowVerilogModal(true)}>
+                    <button className="pill-btn" onClick={handleOpenVerilogImport}>
                       <FolderOpen size={14} />
                       <span>HDL読込</span>
                     </button>

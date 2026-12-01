@@ -220,12 +220,17 @@ export function useProjectStore() {
     setRuntimeInputs({});
   }, [activeCircuit?.id, manualSimRunning, project.settings.simMode]);
 
-  // Commit structural mutation with undo history (blocked when editLocked is true unless allowDuringRun)
+  // Commit structural mutation with undo history (blocked when editLocked is true unless allowDuringRun).
+  // Returns true if the mutation was applied, false if blocked by editLocked.
   const mutateProject = useCallback(
-    (updater: (draft: ProjectDocument) => void, recordHistory = true, allowDuringRun = false) => {
+    (
+      updater: (draft: ProjectDocument) => void,
+      recordHistory = true,
+      allowDuringRun = false,
+    ): boolean => {
       if (editLocked && !allowDuringRun) {
         showToast('実行モード中は回路を編集できません（「編集に戻る」で編集再開）');
-        return;
+        return false;
       }
       setProject((prev) => {
         if (recordHistory) {
@@ -236,6 +241,7 @@ export function useProjectStore() {
         updater(next);
         return next;
       });
+      return true;
     },
     [editLocked, showToast],
   );
@@ -366,25 +372,37 @@ export function useProjectStore() {
 
   const createNewCircuit = useCallback(
     (name?: string) => {
+      if (editLocked) {
+        showToast('実行モード中は新規モジュールを作成できません（「編集に戻る」で編集再開）');
+        return;
+      }
       const id = uid('circ');
       const count = Object.keys(project.circuits).length + 1;
       const finalName = name?.trim() || `Module_${count}`;
-      mutateProject((d) => {
-        const curTabs = resolveOpenTabIds(d);
-        d.circuits[id] = createBlankCircuit(id, finalName);
-        d.openTabIds = [...curTabs, id];
-        d.activeCircuitId = id;
-      });
+      if (
+        !mutateProject((d) => {
+          const curTabs = resolveOpenTabIds(d);
+          d.circuits[id] = createBlankCircuit(id, finalName);
+          d.openTabIds = [...curTabs, id];
+          d.activeCircuitId = id;
+        })
+      ) {
+        return;
+      }
       setSelectedGateIds(new Set());
       setSelectedWireIds(new Set());
       showToast(`新しいモジュール "${finalName}" を作成しました`);
     },
-    [mutateProject, project.circuits, showToast],
+    [editLocked, mutateProject, project.circuits, showToast],
   );
 
   /** Create a brand-new module from scratch using a starter SystemVerilog template */
   const createNewHdlCircuit = useCallback(
     (rawName?: string): string | null => {
+      if (editLocked) {
+        showToast('実行モード中は新規モジュールを作成できません（「編集に戻る」で編集再開）');
+        return null;
+      }
       const nonStubCount = Object.values(project.circuits).filter((c) => !c.isStub).length + 1;
       const cleaned = (rawName ?? '')
         .trim()
@@ -418,20 +436,24 @@ export function useProjectStore() {
         projectName: modName,
       });
 
-      mutateProject((d) => {
-        const curTabs = resolveOpenTabIds(d);
-        for (const c of result.circuits) {
-          d.circuits[c.id] = c;
-        }
-        d.hdlProjects = {
-          ...(d.hdlProjects ?? {}),
-          [result.hdlProject.id]: result.hdlProject,
-        };
-        d.openTabIds = curTabs.includes(result.topCircuitId)
-          ? curTabs
-          : [...curTabs, result.topCircuitId];
-        d.activeCircuitId = result.topCircuitId;
-      });
+      if (
+        !mutateProject((d) => {
+          const curTabs = resolveOpenTabIds(d);
+          for (const c of result.circuits) {
+            d.circuits[c.id] = c;
+          }
+          d.hdlProjects = {
+            ...(d.hdlProjects ?? {}),
+            [result.hdlProject.id]: result.hdlProject,
+          };
+          d.openTabIds = curTabs.includes(result.topCircuitId)
+            ? curTabs
+            : [...curTabs, result.topCircuitId];
+          d.activeCircuitId = result.topCircuitId;
+        })
+      ) {
+        return null;
+      }
       setSelectedGateIds(new Set());
       setSelectedWireIds(new Set());
       showToast(
@@ -439,7 +461,7 @@ export function useProjectStore() {
       );
       return result.topCircuitId;
     },
-    [mutateProject, project.circuits, showToast],
+    [editLocked, mutateProject, project.circuits, showToast],
   );
 
   const renameCircuit = useCallback(
@@ -449,23 +471,27 @@ export function useProjectStore() {
       const current = project.circuits[circuitId];
       if (!current || current.name === trimmed) return;
       const oldName = current.name;
-      mutateProject((d) => {
-        const target = d.circuits[circuitId];
-        if (!target) return;
-        target.name = trimmed;
-        // Keep placed SUBCIRCUIT instances in sync when they still use the default module name
-        for (const circ of Object.values(d.circuits)) {
-          for (const g of circ.gates) {
-            if (
-              g.type === 'SUBCIRCUIT' &&
-              g.props.subcircuitId === circuitId &&
-              (!g.label || g.label === oldName)
-            ) {
-              g.label = trimmed;
+      if (
+        !mutateProject((d) => {
+          const target = d.circuits[circuitId];
+          if (!target) return;
+          target.name = trimmed;
+          // Keep placed SUBCIRCUIT instances in sync when they still use the default module name
+          for (const circ of Object.values(d.circuits)) {
+            for (const g of circ.gates) {
+              if (
+                g.type === 'SUBCIRCUIT' &&
+                g.props.subcircuitId === circuitId &&
+                (!g.label || g.label === oldName)
+              ) {
+                g.label = trimmed;
+              }
             }
           }
-        }
-      });
+        })
+      ) {
+        return;
+      }
       showToast(`モジュール名を "${trimmed}" に変更しました`);
     },
     [mutateProject, project.circuits, showToast],
@@ -506,22 +532,26 @@ export function useProjectStore() {
 
   const updateSymbolConfig = useCallback(
     (circuitId: string, config: ModuleSymbolConfig) => {
-      mutateProject((d) => {
-        const c = d.circuits[circuitId];
-        if (!c) return;
-        c.symbolConfig = config;
-        // Also sync MODULE_IN / MODULE_OUT gate props for consistency
-        for (const pin of config.pins) {
-          const g = c.gates.find((gt) => gt.id === pin.portGateId);
-          if (g) {
-            g.label = pin.name;
-            g.props.portSide = pin.side;
-            g.props.portOrder = pin.order;
-            g.props.bitWidth = pin.bitWidth;
+      if (
+        !mutateProject((d) => {
+          const c = d.circuits[circuitId];
+          if (!c) return;
+          c.symbolConfig = config;
+          // Also sync MODULE_IN / MODULE_OUT gate props for consistency
+          for (const pin of config.pins) {
+            const g = c.gates.find((gt) => gt.id === pin.portGateId);
+            if (g) {
+              g.label = pin.name;
+              g.props.portSide = pin.side;
+              g.props.portOrder = pin.order;
+              g.props.bitWidth = pin.bitWidth;
+            }
           }
-        }
-        markHdlDiverged(c);
-      });
+          markHdlDiverged(c);
+        })
+      ) {
+        return;
+      }
       showToast('モジュールシンボル設定を更新しました');
     },
     [mutateProject, showToast],
@@ -529,17 +559,21 @@ export function useProjectStore() {
 
   const resetSymbolConfig = useCallback(
     (circuitId: string) => {
-      mutateProject((d) => {
-        const c = d.circuits[circuitId];
-        if (!c) return;
-        delete c.symbolConfig;
-        for (const g of c.gates) {
-          if (g.type === 'MODULE_IN' || g.type === 'MODULE_OUT') {
-            delete g.props.portSide;
-            delete g.props.portOrder;
+      if (
+        !mutateProject((d) => {
+          const c = d.circuits[circuitId];
+          if (!c) return;
+          delete c.symbolConfig;
+          for (const g of c.gates) {
+            if (g.type === 'MODULE_IN' || g.type === 'MODULE_OUT') {
+              delete g.props.portSide;
+              delete g.props.portOrder;
+            }
           }
-        }
-      });
+        })
+      ) {
+        return;
+      }
       showToast('モジュールシンボルを自動定義に戻しました');
     },
     [mutateProject, showToast],
@@ -568,12 +602,16 @@ export function useProjectStore() {
         label: customLabel ?? (type === 'MODULE_IN' ? 'IN' : type === 'MODULE_OUT' ? 'OUT' : ''),
         props: { ...JSON.parse(JSON.stringify(entry.defaultProps)), ...extraProps },
       };
-      mutateProject((d) => {
-        const circ = d.circuits[d.activeCircuitId];
-        if (!circ) return;
-        circ.gates.push(gate);
-        markHdlDiverged(circ);
-      });
+      if (
+        !mutateProject((d) => {
+          const circ = d.circuits[d.activeCircuitId];
+          if (!circ) return;
+          circ.gates.push(gate);
+          markHdlDiverged(circ);
+        })
+      ) {
+        return '';
+      }
       setSelectedGateIds(new Set([id]));
       setSelectedWireIds(new Set());
       return id;
@@ -692,16 +730,20 @@ export function useProjectStore() {
     (targetIds?: Set<string>) => {
       const ids = targetIds ?? selectedGateIds;
       if (ids.size === 0) return;
-      mutateProject((d) => {
-        const circ = d.circuits[d.activeCircuitId];
-        if (!circ) return;
-        circ.gates = circ.gates.filter((g) => !ids.has(g.id));
-        for (const w of circ.wires) {
-          if (w.from && ids.has(w.from.gateId)) w.from = undefined;
-          if (w.to && ids.has(w.to.gateId)) w.to = undefined;
-        }
-        markHdlDiverged(circ);
-      });
+      if (
+        !mutateProject((d) => {
+          const circ = d.circuits[d.activeCircuitId];
+          if (!circ) return;
+          circ.gates = circ.gates.filter((g) => !ids.has(g.id));
+          for (const w of circ.wires) {
+            if (w.from && ids.has(w.from.gateId)) w.from = undefined;
+            if (w.to && ids.has(w.to.gateId)) w.to = undefined;
+          }
+          markHdlDiverged(circ);
+        })
+      ) {
+        return;
+      }
       setSelectedGateIds(new Set());
       showToast('配線を残してパーツを削除しました（終端リングから再接続できます）');
     },
@@ -726,18 +768,22 @@ export function useProjectStore() {
     if (!activeCircuit) return;
     const targets =
       selectedGateIds.size > 0 ? selectedGateIds : new Set(activeCircuit.gates.map((g) => g.id));
-    mutateProject((d) => {
-      const circ = d.circuits[d.activeCircuitId];
-      if (!circ) return;
-      const gs = d.settings.gridSize || GRID_SIZE;
-      for (const g of circ.gates) {
-        if (targets.has(g.id)) {
-          g.x = snapToGrid(g.x, gs);
-          g.y = snapToGrid(g.y, gs);
+    if (
+      !mutateProject((d) => {
+        const circ = d.circuits[d.activeCircuitId];
+        if (!circ) return;
+        const gs = d.settings.gridSize || GRID_SIZE;
+        for (const g of circ.gates) {
+          if (targets.has(g.id)) {
+            g.x = snapToGrid(g.x, gs);
+            g.y = snapToGrid(g.y, gs);
+          }
         }
-      }
-      circ.wires = rerouteWiresForGates(targets, circ, d);
-    });
+        circ.wires = rerouteWiresForGates(targets, circ, d);
+      })
+    ) {
+      return;
+    }
     showToast('グリッドに整列しました');
   }, [activeCircuit, mutateProject, selectedGateIds, showToast]);
 
@@ -899,20 +945,24 @@ export function useProjectStore() {
 
   const rerouteSingleWire = useCallback(
     (wireId: string) => {
-      mutateProject((d) => {
-        const circ = d.circuits[d.activeCircuitId];
-        if (!circ) return;
-        const w = circ.wires.find((x) => x.id === wireId);
-        if (!w) return;
-        const targets = new Set<string>();
-        if (w.from) targets.add(w.from.gateId);
-        if (w.to) targets.add(w.to.gateId);
-        if (targets.size > 0) {
-          const updated = rerouteWiresForGates(targets, circ, d);
-          const rerouted = updated.find((x) => x.id === wireId);
-          if (rerouted) w.points = rerouted.points;
-        }
-      });
+      if (
+        !mutateProject((d) => {
+          const circ = d.circuits[d.activeCircuitId];
+          if (!circ) return;
+          const w = circ.wires.find((x) => x.id === wireId);
+          if (!w) return;
+          const targets = new Set<string>();
+          if (w.from) targets.add(w.from.gateId);
+          if (w.to) targets.add(w.to.gateId);
+          if (targets.size > 0) {
+            const updated = rerouteWiresForGates(targets, circ, d);
+            const rerouted = updated.find((x) => x.id === wireId);
+            if (rerouted) w.points = rerouted.points;
+          }
+        })
+      ) {
+        return;
+      }
       showToast('選択したワイヤーを自動再配線しました');
     },
     [mutateProject, showToast],
@@ -920,12 +970,16 @@ export function useProjectStore() {
 
   const rerouteAllWires = useCallback(() => {
     if (!activeCircuit) return;
-    mutateProject((d) => {
-      const circ = d.circuits[d.activeCircuitId];
-      if (!circ) return;
-      const allIds = new Set(circ.gates.map((g) => g.id));
-      circ.wires = rerouteWiresForGates(allIds, circ, d);
-    });
+    if (
+      !mutateProject((d) => {
+        const circ = d.circuits[d.activeCircuitId];
+        if (!circ) return;
+        const allIds = new Set(circ.gates.map((g) => g.id));
+        circ.wires = rerouteWiresForGates(allIds, circ, d);
+      })
+    ) {
+      return;
+    }
     showToast('全ワイヤーを自動再配線しました');
   }, [activeCircuit, mutateProject, showToast]);
 
@@ -933,18 +987,22 @@ export function useProjectStore() {
 
   const deleteSelection = useCallback(() => {
     if (selectedGateIds.size === 0 && selectedWireIds.size === 0) return;
-    mutateProject((d) => {
-      const circ = d.circuits[d.activeCircuitId];
-      if (!circ) return;
-      circ.gates = circ.gates.filter((g) => !selectedGateIds.has(g.id));
-      circ.wires = circ.wires.filter((w) => {
-        if (selectedWireIds.has(w.id)) return false;
-        if (w.from && selectedGateIds.has(w.from.gateId)) return false;
-        if (w.to && selectedGateIds.has(w.to.gateId)) return false;
-        return true;
-      });
-      markHdlDiverged(circ);
-    });
+    if (
+      !mutateProject((d) => {
+        const circ = d.circuits[d.activeCircuitId];
+        if (!circ) return;
+        circ.gates = circ.gates.filter((g) => !selectedGateIds.has(g.id));
+        circ.wires = circ.wires.filter((w) => {
+          if (selectedWireIds.has(w.id)) return false;
+          if (w.from && selectedGateIds.has(w.from.gateId)) return false;
+          if (w.to && selectedGateIds.has(w.to.gateId)) return false;
+          return true;
+        });
+        markHdlDiverged(circ);
+      })
+    ) {
+      return;
+    }
     setSelectedGateIds(new Set());
     setSelectedWireIds(new Set());
   }, [mutateProject, selectedGateIds, selectedWireIds]);
@@ -967,39 +1025,43 @@ export function useProjectStore() {
       const newGateIds = new Set<string>();
       const newWireIds = new Set<string>();
 
-      mutateProject((d) => {
-        const circ = d.circuits[d.activeCircuitId];
-        if (!circ) return;
-        for (const g of items.gates) {
-          const nid = uid('g');
-          idMap.set(g.id, nid);
-          newGateIds.add(nid);
-          circ.gates.push({
-            ...JSON.parse(JSON.stringify(g)),
-            id: nid,
-            x: snapToGrid(g.x + offsetX, d.settings.gridSize),
-            y: snapToGrid(g.y + offsetY, d.settings.gridSize),
-          });
-        }
-        for (const w of items.wires) {
-          const nid = uid('w');
-          newWireIds.add(nid);
-          circ.wires.push({
-            ...JSON.parse(JSON.stringify(w)),
-            id: nid,
-            from:
-              w.from && idMap.has(w.from.gateId)
-                ? { gateId: idMap.get(w.from.gateId)!, pinId: w.from.pinId }
-                : undefined,
-            to:
-              w.to && idMap.has(w.to.gateId)
-                ? { gateId: idMap.get(w.to.gateId)!, pinId: w.to.pinId }
-                : undefined,
-            points: w.points.map((pt) => ({ x: pt.x + offsetX, y: pt.y + offsetY })),
-          });
-        }
-        markHdlDiverged(circ);
-      });
+      if (
+        !mutateProject((d) => {
+          const circ = d.circuits[d.activeCircuitId];
+          if (!circ) return;
+          for (const g of items.gates) {
+            const nid = uid('g');
+            idMap.set(g.id, nid);
+            newGateIds.add(nid);
+            circ.gates.push({
+              ...JSON.parse(JSON.stringify(g)),
+              id: nid,
+              x: snapToGrid(g.x + offsetX, d.settings.gridSize),
+              y: snapToGrid(g.y + offsetY, d.settings.gridSize),
+            });
+          }
+          for (const w of items.wires) {
+            const nid = uid('w');
+            newWireIds.add(nid);
+            circ.wires.push({
+              ...JSON.parse(JSON.stringify(w)),
+              id: nid,
+              from:
+                w.from && idMap.has(w.from.gateId)
+                  ? { gateId: idMap.get(w.from.gateId)!, pinId: w.from.pinId }
+                  : undefined,
+              to:
+                w.to && idMap.has(w.to.gateId)
+                  ? { gateId: idMap.get(w.to.gateId)!, pinId: w.to.pinId }
+                  : undefined,
+              points: w.points.map((pt) => ({ x: pt.x + offsetX, y: pt.y + offsetY })),
+            });
+          }
+          markHdlDiverged(circ);
+        })
+      ) {
+        return;
+      }
       setSelectedGateIds(newGateIds);
       setSelectedWireIds(newWireIds);
     },
@@ -1107,47 +1169,55 @@ export function useProjectStore() {
         idRemap.set(c.id, uid('ext'));
       }
 
-      mutateProject((d) => {
-        for (const c of importedCircuits) {
-          const cloned: CircuitDocument = JSON.parse(JSON.stringify(c));
-          cloned.id = idRemap.get(c.id)!;
-          // Remap internal subcircuit references
-          for (const g of cloned.gates) {
-            if (
-              g.type === 'SUBCIRCUIT' &&
-              g.props.subcircuitId &&
-              idRemap.has(g.props.subcircuitId)
-            ) {
-              g.props.subcircuitId = idRemap.get(g.props.subcircuitId);
+      if (editLocked) {
+        showToast('実行モード中は外部モジュールを配置できません（「編集に戻る」で編集再開）');
+        return;
+      }
+      if (
+        !mutateProject((d) => {
+          for (const c of importedCircuits) {
+            const cloned: CircuitDocument = JSON.parse(JSON.stringify(c));
+            cloned.id = idRemap.get(c.id)!;
+            // Remap internal subcircuit references
+            for (const g of cloned.gates) {
+              if (
+                g.type === 'SUBCIRCUIT' &&
+                g.props.subcircuitId &&
+                idRemap.has(g.props.subcircuitId)
+              ) {
+                g.props.subcircuitId = idRemap.get(g.props.subcircuitId);
+              }
+            }
+            d.circuits[cloned.id] = cloned;
+          }
+          // Automatically place the imported top module on the active canvas (or open its tab if 0 tabs open)
+          if (topId && idRemap.has(topId)) {
+            const modId = idRemap.get(topId)!;
+            const modDoc = d.circuits[modId];
+            const activeDoc = d.circuits[d.activeCircuitId];
+            if (activeDoc) {
+              activeDoc.gates.push({
+                id: uid('g'),
+                type: 'SUBCIRCUIT',
+                x: snapToGrid(320, d.settings.gridSize),
+                y: snapToGrid(240, d.settings.gridSize),
+                rotation: 0,
+                label: modDoc.name || filename.replace(/\.json$/i, ''),
+                props: { subcircuitId: modId, displayMode: 'live' },
+              });
+            } else {
+              const curTabs = resolveOpenTabIds(d);
+              d.openTabIds = curTabs.includes(modId) ? curTabs : [...curTabs, modId];
+              d.activeCircuitId = modId;
             }
           }
-          d.circuits[cloned.id] = cloned;
-        }
-        // Automatically place the imported top module on the active canvas (or open its tab if 0 tabs open)
-        if (topId && idRemap.has(topId)) {
-          const modId = idRemap.get(topId)!;
-          const modDoc = d.circuits[modId];
-          const activeDoc = d.circuits[d.activeCircuitId];
-          if (activeDoc) {
-            activeDoc.gates.push({
-              id: uid('g'),
-              type: 'SUBCIRCUIT',
-              x: snapToGrid(320, d.settings.gridSize),
-              y: snapToGrid(240, d.settings.gridSize),
-              rotation: 0,
-              label: modDoc.name || filename.replace(/\.json$/i, ''),
-              props: { subcircuitId: modId, displayMode: 'live' },
-            });
-          } else {
-            const curTabs = resolveOpenTabIds(d);
-            d.openTabIds = curTabs.includes(modId) ? curTabs : [...curTabs, modId];
-            d.activeCircuitId = modId;
-          }
-        }
-      });
+        })
+      ) {
+        return;
+      }
       showToast(`外部ファイル "${filename}" をモジュールとして読み込みました`);
     },
-    [mutateProject, showToast],
+    [editLocked, mutateProject, showToast],
   );
 
   const importVerilogFiles = useCallback(
@@ -1155,23 +1225,31 @@ export function useProjectStore() {
       files: HdlSourceFile[],
       options?: Pick<ImportOptions, 'topModuleName' | 'projectName'>,
     ): string[] => {
+      if (editLocked) {
+        showToast('実行モード中は HDL を読み込めません（「編集に戻る」で編集再開）');
+        return [];
+      }
       const result = importVerilogFilesToCircuits(files, options);
-      mutateProject((d) => {
-        // Capture current open tabs BEFORE adding imported submodules/stubs
-        const curTabs = resolveOpenTabIds(d);
-        for (const c of result.circuits) {
-          d.circuits[c.id] = c;
-        }
-        d.hdlProjects = {
-          ...(d.hdlProjects ?? {}),
-          [result.hdlProject.id]: result.hdlProject,
-        };
-        // Only open the designated top module tab; submodules stay accessible via HDL Project in left palette!
-        d.openTabIds = curTabs.includes(result.topCircuitId)
-          ? curTabs
-          : [...curTabs, result.topCircuitId];
-        d.activeCircuitId = result.topCircuitId;
-      });
+      if (
+        !mutateProject((d) => {
+          // Capture current open tabs BEFORE adding imported submodules/stubs
+          const curTabs = resolveOpenTabIds(d);
+          for (const c of result.circuits) {
+            d.circuits[c.id] = c;
+          }
+          d.hdlProjects = {
+            ...(d.hdlProjects ?? {}),
+            [result.hdlProject.id]: result.hdlProject,
+          };
+          // Only open the designated top module tab; submodules stay accessible via HDL Project in left palette!
+          d.openTabIds = curTabs.includes(result.topCircuitId)
+            ? curTabs
+            : [...curTabs, result.topCircuitId];
+          d.activeCircuitId = result.topCircuitId;
+        })
+      ) {
+        return [];
+      }
       setSelectedGateIds(new Set());
       setSelectedWireIds(new Set());
       const topName = result.circuits.find((c) => c.id === result.topCircuitId)?.name ?? 'Module';
@@ -1181,7 +1259,7 @@ export function useProjectStore() {
       );
       return result.warnings;
     },
-    [mutateProject, showToast],
+    [editLocked, mutateProject, showToast],
   );
 
   const importVerilogSource = useCallback(
@@ -1201,49 +1279,53 @@ export function useProjectStore() {
         showToast('最後のモジュールは削除できません');
         return;
       }
-      mutateProject((d) => {
-        // Remove any SUBCIRCUIT gates referencing this module and their attached wires
-        for (const c of Object.values(d.circuits)) {
-          if (c.id === circuitId) continue;
-          const removedGateIds = new Set(
-            c.gates
-              .filter((g) => g.type === 'SUBCIRCUIT' && g.props.subcircuitId === circuitId)
-              .map((g) => g.id),
-          );
-          if (removedGateIds.size > 0) {
-            c.gates = c.gates.filter((g) => !removedGateIds.has(g.id));
-            c.wires = c.wires.filter(
-              (w) =>
-                !(w.from && removedGateIds.has(w.from.gateId)) &&
-                !(w.to && removedGateIds.has(w.to.gateId)),
+      if (
+        !mutateProject((d) => {
+          // Remove any SUBCIRCUIT gates referencing this module and their attached wires
+          for (const c of Object.values(d.circuits)) {
+            if (c.id === circuitId) continue;
+            const removedGateIds = new Set(
+              c.gates
+                .filter((g) => g.type === 'SUBCIRCUIT' && g.props.subcircuitId === circuitId)
+                .map((g) => g.id),
             );
+            if (removedGateIds.size > 0) {
+              c.gates = c.gates.filter((g) => !removedGateIds.has(g.id));
+              c.wires = c.wires.filter(
+                (w) =>
+                  !(w.from && removedGateIds.has(w.from.gateId)) &&
+                  !(w.to && removedGateIds.has(w.to.gateId)),
+              );
+            }
           }
-        }
-        delete d.circuits[circuitId];
-        if (d.openTabIds) {
-          d.openTabIds = d.openTabIds.filter((id) => id !== circuitId && Boolean(d.circuits[id]));
-        }
-        // Update parent HDL project bundle if present
-        if (d.hdlProjects) {
-          for (const [pid, bundle] of Object.entries(d.hdlProjects)) {
-            if (bundle.moduleCircuitIds.includes(circuitId)) {
-              bundle.moduleCircuitIds = bundle.moduleCircuitIds.filter((id) => id !== circuitId);
-              if (bundle.moduleCircuitIds.length === 0) {
-                for (const sid of bundle.stubCircuitIds) delete d.circuits[sid];
-                delete d.hdlProjects[pid];
-              } else if (bundle.topCircuitId === circuitId) {
-                const nextTop = bundle.moduleCircuitIds[0];
-                bundle.topCircuitId = nextTop;
-                bundle.topModuleName = d.circuits[nextTop]?.name ?? bundle.topModuleName;
+          delete d.circuits[circuitId];
+          if (d.openTabIds) {
+            d.openTabIds = d.openTabIds.filter((id) => id !== circuitId && Boolean(d.circuits[id]));
+          }
+          // Update parent HDL project bundle if present
+          if (d.hdlProjects) {
+            for (const [pid, bundle] of Object.entries(d.hdlProjects)) {
+              if (bundle.moduleCircuitIds.includes(circuitId)) {
+                bundle.moduleCircuitIds = bundle.moduleCircuitIds.filter((id) => id !== circuitId);
+                if (bundle.moduleCircuitIds.length === 0) {
+                  for (const sid of bundle.stubCircuitIds) delete d.circuits[sid];
+                  delete d.hdlProjects[pid];
+                } else if (bundle.topCircuitId === circuitId) {
+                  const nextTop = bundle.moduleCircuitIds[0];
+                  bundle.topCircuitId = nextTop;
+                  bundle.topModuleName = d.circuits[nextTop]?.name ?? bundle.topModuleName;
+                }
               }
             }
           }
-        }
-        if (d.activeCircuitId === circuitId) {
-          const remaining = resolveOpenTabIds(d);
-          d.activeCircuitId = pickPreviousTab(circuitId, remaining, d.circuits);
-        }
-      });
+          if (d.activeCircuitId === circuitId) {
+            const remaining = resolveOpenTabIds(d);
+            d.activeCircuitId = pickPreviousTab(circuitId, remaining, d.circuits);
+          }
+        })
+      ) {
+        return;
+      }
       setSelectedGateIds(new Set());
       setSelectedWireIds(new Set());
       showToast(`モジュール "${target.name}" を削除しました`);
@@ -1261,46 +1343,51 @@ export function useProjectStore() {
         (c) => !c.isStub && !removeIds.has(c.id),
       );
 
-      mutateProject((d) => {
-        for (const rid of removeIds) delete d.circuits[rid];
-        // Remove dangling SUBCIRCUIT references in any remaining circuits
-        for (const c of Object.values(d.circuits)) {
-          const deadGates = new Set(
-            c.gates
-              .filter(
-                (g) =>
-                  g.type === 'SUBCIRCUIT' &&
-                  g.props.subcircuitId &&
-                  removeIds.has(g.props.subcircuitId),
-              )
-              .map((g) => g.id),
-          );
-          if (deadGates.size > 0) {
-            c.gates = c.gates.filter((g) => !deadGates.has(g.id));
-            c.wires = c.wires.filter(
-              (w) =>
-                !(w.from && deadGates.has(w.from.gateId)) && !(w.to && deadGates.has(w.to.gateId)),
+      if (
+        !mutateProject((d) => {
+          for (const rid of removeIds) delete d.circuits[rid];
+          // Remove dangling SUBCIRCUIT references in any remaining circuits
+          for (const c of Object.values(d.circuits)) {
+            const deadGates = new Set(
+              c.gates
+                .filter(
+                  (g) =>
+                    g.type === 'SUBCIRCUIT' &&
+                    g.props.subcircuitId &&
+                    removeIds.has(g.props.subcircuitId),
+                )
+                .map((g) => g.id),
             );
+            if (deadGates.size > 0) {
+              c.gates = c.gates.filter((g) => !deadGates.has(g.id));
+              c.wires = c.wires.filter(
+                (w) =>
+                  !(w.from && deadGates.has(w.from.gateId)) &&
+                  !(w.to && deadGates.has(w.to.gateId)),
+              );
+            }
           }
-        }
-        if (d.hdlProjects) delete d.hdlProjects[hdlProjectId];
-        // Guarantee at least one circuit remains
-        if (remainingNonStubs.length === 0) {
-          const blankId = uid('circ');
-          d.circuits[blankId] = createBlankCircuit(blankId, 'Main');
-          d.openTabIds = [blankId];
-          d.activeCircuitId = blankId;
-        } else {
-          const nextTabs = resolveOpenTabIds(d).filter((id) => !removeIds.has(id));
-          d.openTabIds = nextTabs;
-          if (
-            removeIds.has(d.activeCircuitId) ||
-            (d.activeCircuitId && !d.circuits[d.activeCircuitId])
-          ) {
-            d.activeCircuitId = nextTabs[nextTabs.length - 1] ?? '';
+          if (d.hdlProjects) delete d.hdlProjects[hdlProjectId];
+          // Guarantee at least one circuit remains
+          if (remainingNonStubs.length === 0) {
+            const blankId = uid('circ');
+            d.circuits[blankId] = createBlankCircuit(blankId, 'Main');
+            d.openTabIds = [blankId];
+            d.activeCircuitId = blankId;
+          } else {
+            const nextTabs = resolveOpenTabIds(d).filter((id) => !removeIds.has(id));
+            d.openTabIds = nextTabs;
+            if (
+              removeIds.has(d.activeCircuitId) ||
+              (d.activeCircuitId && !d.circuits[d.activeCircuitId])
+            ) {
+              d.activeCircuitId = nextTabs[nextTabs.length - 1] ?? '';
+            }
           }
-        }
-      });
+        })
+      ) {
+        return;
+      }
       setSelectedGateIds(new Set());
       setSelectedWireIds(new Set());
       showToast(

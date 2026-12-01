@@ -55,6 +55,7 @@ interface TopBarProps {
   onSaveProject: () => void;
   onLoadProjectFile: (file: File) => void;
   onImportModuleFile: (file: File) => void;
+  onNotifyEditLocked: (actionLabel: string) => void;
   onOpenVerilogImport: () => void;
   onOpenNetlistExport: () => void;
   onOpenSymbolEditor: () => void;
@@ -93,6 +94,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSaveProject,
   onLoadProjectFile,
   onImportModuleFile,
+  onNotifyEditLocked,
   onOpenVerilogImport,
   onOpenNetlistExport,
   onOpenSymbolEditor,
@@ -267,17 +269,31 @@ export const TopBar: React.FC<TopBarProps> = ({
           <div className="divider" />
 
           <button
-            className="pill-btn"
-            onClick={() => importModRef.current?.click()}
-            title="別ファイルを外部モジュールとして配置"
+            className={`pill-btn ${editLocked ? 'btn-edit-locked' : ''}`}
+            onClick={() => {
+              if (editLocked) {
+                onNotifyEditLocked('外部モジュールを配置');
+                return;
+              }
+              importModRef.current?.click();
+            }}
+            title={
+              editLocked
+                ? '実行モード中は外部モジュールを配置できません（「編集に戻る」で編集再開）'
+                : '別ファイルを外部モジュールとして配置'
+            }
           >
             <GitBranch size={14} />
             <span>外部モジュール配置</span>
           </button>
           <button
-            className="pill-btn"
+            className={`pill-btn ${editLocked ? 'btn-edit-locked' : ''}`}
             onClick={onOpenVerilogImport}
-            title="Verilog / SystemVerilog インポート"
+            title={
+              editLocked
+                ? '実行モード中は HDL を読み込めません（「編集に戻る」で編集再開）'
+                : 'Verilog / SystemVerilog インポート'
+            }
           >
             <FileCode2 size={14} />
             <span>HDL読込</span>
@@ -442,14 +458,26 @@ export const TopBar: React.FC<TopBarProps> = ({
               </div>
             );
           })}
-          <button className="tab-add" onClick={onNewCircuit} title="新しい回路 / モジュールを作成">
+          <button
+            className={`tab-add ${editLocked ? 'btn-edit-locked' : ''}`}
+            onClick={onNewCircuit}
+            title={
+              editLocked
+                ? '実行モード中は新規モジュールを作成できません（「編集に戻る」で編集再開）'
+                : '新しい回路 / モジュールを作成'
+            }
+          >
             <Plus size={14} />
             <span>新規モジュール</span>
           </button>
           <button
-            className="tab-add tab-add-hdl"
+            className={`tab-add tab-add-hdl ${editLocked ? 'btn-edit-locked' : ''}`}
             onClick={onNewHdlCircuit}
-            title="最初から Verilog / SystemVerilog コードで新規モジュールを作成"
+            title={
+              editLocked
+                ? '実行モード中は新規モジュールを作成できません（「編集に戻る」で編集再開）'
+                : '最初から Verilog / SystemVerilog コードで新規モジュールを作成'
+            }
           >
             <FileCode2 size={13} />
             <span>新規HDL</span>

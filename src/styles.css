@@ -404,6 +404,11 @@ body,
   color: var(--text-main);
 }
 
+.btn-edit-locked {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .tabs-actions {
   display: flex;
   align-items: center;
