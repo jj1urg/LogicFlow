@@ -107,7 +107,8 @@ export const WatchWaveformPanel: React.FC<WatchWaveformPanelProps> = ({
         g.type === 'NUM_DISPLAY' ||
         g.type === 'D_FF' ||
         g.type === 'REGISTER' ||
-        g.type === 'COUNTER'
+        g.type === 'COUNTER' ||
+        g.type === 'SHIFT_REG'
       ) {
         const dp = getDefaultWatchPin(g, project);
         if (!dp) continue;

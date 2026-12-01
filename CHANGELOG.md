@@ -6,6 +6,27 @@
 
 ---
 
+## 2026-12-01 — v0.24-r0.0 HDL 連携向け RTL コンポーネント 7 種追加 ＆ 既存比較器・順序回路プロパティ拡張
+
+### 実施内容
+
+- **HDL 連携・教育・FPGA 設計向けの新規論理コンポーネント 7 種を追加** (`src/core/types.ts`, `src/core/logic4.ts`, `src/core/catalog.ts`, `src/core/simulator.ts`, `src/canvas/renderer.ts`, `src/components/InspectorPanel.tsx`):
+  - **`SUBTRACTOR`**（Nビット減算器 `A - B [- Bin]`）
+  - **`MULTIPLIER`**（Nビット乗算器 `A × B`、符号あり/なし・出力幅可変・`BigInt` による 32bit 超高精度演算）
+  - **`SHIFTER`**（バレルシフタ `<<` / `>>` / `>>>`、可変シフト対応）
+  - **`BIT_EXT`**（符号拡張 `SEXT` / ゼロ拡張 `ZEXT` によるバス幅変換ブロック）
+  - **`REDUCE`**（ビットリダクション `&` / `|` / `^` / `~&` / `~|` / `~^`、4値支配ルール＆任意ビット幅対応）
+  - **`PRIORITY_ENCODER`**（4-to-2 / 8-to-3 上位優先プライオリティエンコーダ）
+  - **`SHIFT_REG`**（SISO / SIPO / PISO 対応 Nビットシフトレジスタ、左右シフト・並列ロード `LD`・シリアル入出力 `SI`/`SO` 付き）
+- **既存コンポーネントのプロパティ拡張（パレットを増やさずに HDL 再現精度を向上）**:
+  - **`COMPARATOR`**: 符号あり 2 の補数比較モード（`signed`）を追加。
+  - **`D_FF` / `JK_FF` / `T_FF` / `REGISTER` / `COUNTER` / `SHIFT_REG`**: アクティブローリセット（`resetActiveLow`、端子ラベル自動上線 `~{RST}`/`~{CLR}`）・同期リセット（`syncReset`）・非ゼロリセット初期値（`resetValue`）に対応。
+- **HDL インポート合成 ＆ Verilog-2001 エクスポートの完全統合** (`src/core/hdl.ts`):
+  - HDL インポートで `-` → `SUBTRACTOR`、`*` → `MULTIPLIER`、可変シフト → `SHIFTER`、符号/ゼロ拡張（暗黙拡張および `{{K{x[MSB]}}, x}` / `{K'd0, x}`）→ `BIT_EXT`、任意ビット幅の単項リダクション → `REDUCE`、符号付き比較 → `COMPARATOR(signed)`、`negedge rst_n` / 同期リセット / 非ゼロ初期化 → ネイティブプロパティへ直接合成するように刷新（`cic_decimator.sv` や `CORDIC` 等の合成回路図を大幅に簡潔化・高速化）。
+  - `exportVerilog` も全 7 新規コンポーネントおよび `signed`・`negedge`・同期リセット・非ゼロ初期値の純粋 Verilog-2001 (ISE 14.7 互換) 出力へ対応しました。
+- **包括テスト追加** (`tests/rtl_components.test.ts`, `tests/layout_routing_quality.test.ts`):
+  - 全新規コンポーネントと拡張プロパティの 4 値シミュレーション、HDL インポート、および Verilog-2001 エクスポート→再インポートのラウンドトリップ検証を追加しました。
+
 ## 2026-12-01 — v0.23-r0.0 Verilog-2001 全合成コンポーネントエクスポート対応 ＆ XC3S50AN / ISE 14.7 FPGA 方針反映
 
 ### 実施内容

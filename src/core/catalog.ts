@@ -150,6 +150,16 @@ export const GATE_CATALOG: Record<GateType, GateCatalogEntry> = {
     defaultHeight: 88,
     defaultProps: { bitWidth: 4, splitMode: 'split', splitWidths: [1, 1, 1, 1] },
   },
+  BIT_EXT: {
+    type: 'BIT_EXT',
+    name: '符号 / ゼロ拡張 (Bit Extender)',
+    shortName: 'EXT',
+    category: 'wiring',
+    description: 'バス幅を符号拡張 (SEXT) またはゼロ拡張 (ZEXT) で変換',
+    defaultWidth: 76,
+    defaultHeight: 52,
+    defaultProps: { inBitWidth: 4, outBitWidth: 8, extMode: 'sign' },
+  },
   IFACE_BUNDLE: {
     type: 'IFACE_BUNDLE',
     name: 'Interface バンドル (SV風)',
@@ -260,6 +270,16 @@ export const GATE_CATALOG: Record<GateType, GateCatalogEntry> = {
     defaultHeight: 48,
     defaultProps: { bitWidth: 1 },
   },
+  REDUCE: {
+    type: 'REDUCE',
+    name: 'リダクションゲート (&/|/^)',
+    shortName: 'RED',
+    category: 'gates',
+    description: '多ビットバスの全ビットを AND / OR / XOR 等で 1bit へ縮約',
+    defaultWidth: 72,
+    defaultHeight: 48,
+    defaultProps: { bitWidth: 4, reduceOp: 'or' },
+  },
 
   // Combinational
   MUX: {
@@ -289,6 +309,16 @@ export const GATE_CATALOG: Record<GateType, GateCatalogEntry> = {
     category: 'combinational',
     description: '2-to-4 / 3-to-8 バイナリデコーダ',
     defaultWidth: 64,
+    defaultHeight: 96,
+    defaultProps: { selectBits: 2 },
+  },
+  PRIORITY_ENCODER: {
+    type: 'PRIORITY_ENCODER',
+    name: 'プライオリティエンコーダ',
+    shortName: 'PENC',
+    category: 'combinational',
+    description: '上位優先で 1 の入力番号をバイナリ符号化 (Y, V)',
+    defaultWidth: 76,
     defaultHeight: 96,
     defaultProps: { selectBits: 2 },
   },
@@ -322,12 +352,42 @@ export const GATE_CATALOG: Record<GateType, GateCatalogEntry> = {
     defaultHeight: 80,
     defaultProps: { bitWidth: 4 },
   },
+  SUBTRACTOR: {
+    type: 'SUBTRACTOR',
+    name: 'Nビット減算器 (Subtractor)',
+    shortName: 'SUB',
+    category: 'combinational',
+    description: 'マルチビット減算器 (A - B [- Bin] → D, Bout)',
+    defaultWidth: 80,
+    defaultHeight: 80,
+    defaultProps: { bitWidth: 4, hasBorrowIn: false },
+  },
+  MULTIPLIER: {
+    type: 'MULTIPLIER',
+    name: 'Nビット乗算器 (Multiplier)',
+    shortName: 'MUL',
+    category: 'combinational',
+    description: 'マルチビット乗算器 (A × B → P、符号あり/なし対応)',
+    defaultWidth: 84,
+    defaultHeight: 72,
+    defaultProps: { bitWidth: 4, outBitWidth: 8, signed: false },
+  },
+  SHIFTER: {
+    type: 'SHIFTER',
+    name: 'バレルシフタ (Shifter)',
+    shortName: 'SHF',
+    category: 'combinational',
+    description: '論理左/論理右/算術右シフト (<<, >>, >>>)',
+    defaultWidth: 84,
+    defaultHeight: 72,
+    defaultProps: { bitWidth: 4, shiftMode: 'shl' },
+  },
   COMPARATOR: {
     type: 'COMPARATOR',
     name: '比較器 (Comparator)',
     shortName: 'CMP',
     category: 'combinational',
-    description: 'A と B を比較し LT (<), EQ (=), GT (>) を出力',
+    description: 'A と B を比較し LT (<), EQ (=), GT (>) を出力（符号あり/なし対応）',
     defaultWidth: 80,
     defaultHeight: 80,
     defaultProps: { bitWidth: 4 },
@@ -403,6 +463,16 @@ export const GATE_CATALOG: Record<GateType, GateCatalogEntry> = {
     defaultWidth: 88,
     defaultHeight: 96,
     defaultProps: { bitWidth: 4 },
+  },
+  SHIFT_REG: {
+    type: 'SHIFT_REG',
+    name: 'シフトレジスタ (Shift Reg)',
+    shortName: 'SREG',
+    category: 'sequential',
+    description: 'SISO/SIPO/PISO 対応 Nビットシフトレジスタ (SI, CLK, EN, LD, D, CLR → Q, SO)',
+    defaultWidth: 96,
+    defaultHeight: 120,
+    defaultProps: { bitWidth: 4, shiftDir: 'right' },
   },
 
   // Memory
@@ -514,6 +584,11 @@ export function getGateSize(
     const sel = Math.max(1, Math.min(3, p.selectBits ?? 2));
     const outs = 1 << sel;
     return { width: 68, height: Math.max(88, outs * GRID_SIZE + 20) };
+  }
+  if (gate.type === 'PRIORITY_ENCODER') {
+    const sel = Math.max(2, Math.min(3, p.selectBits ?? 2));
+    const ins = 1 << sel;
+    return { width: 76, height: Math.max(88, ins * GRID_SIZE + 20) };
   }
   if (gate.type === 'SPLITTER') {
     const widths = p.splitWidths ?? [1, 1, 1, 1];
@@ -783,6 +858,31 @@ export function getGatePins(gate: GateInstance, project?: ProjectDocument): PinD
       return pins;
     }
 
+    case 'BIT_EXT': {
+      const inW = Math.max(1, Math.min(64, p.inBitWidth ?? 4));
+      const outW = Math.max(1, Math.min(64, p.outBitWidth ?? 8));
+      return [
+        {
+          id: 'in',
+          name: `IN[${inW - 1}:0]`,
+          dir: 'in',
+          side: 'left',
+          x: -hw,
+          y: 0,
+          bitWidth: inW,
+        },
+        {
+          id: 'out',
+          name: `OUT[${outW - 1}:0]`,
+          dir: 'out',
+          side: 'right',
+          x: hw,
+          y: 0,
+          bitWidth: outW,
+        },
+      ];
+    }
+
     case 'IFACE_BUNDLE': {
       const fields = p.interfaceFields ?? [];
       const total = getInterfaceTotalWidth(p);
@@ -825,6 +925,12 @@ export function getGatePins(gate: GateInstance, project?: ProjectDocument): PinD
         { id: 'in0', name: 'A', dir: 'in', side: 'left', x: -hw, y: 0, bitWidth: bw },
         { id: 'en', name: 'EN', dir: 'in', side: 'bottom', x: 0, y: hh, bitWidth: 1 },
         { id: 'out', name: 'Y', dir: 'out', side: 'right', x: hw, y: 0, bitWidth: bw },
+      ];
+
+    case 'REDUCE':
+      return [
+        { id: 'in0', name: 'A', dir: 'in', side: 'left', x: -hw, y: 0, bitWidth: bw },
+        { id: 'out', name: 'Y', dir: 'out', side: 'right', x: hw, y: 0, bitWidth: 1 },
       ];
 
     case 'AND':
@@ -908,6 +1014,24 @@ export function getGatePins(gate: GateInstance, project?: ProjectDocument): PinD
       return pins;
     }
 
+    case 'PRIORITY_ENCODER': {
+      const sel = Math.max(2, Math.min(3, p.selectBits ?? 2));
+      const ins = 1 << sel;
+      const ys = distributePinOffsets(ins, GRID_SIZE);
+      const pins: PinDef[] = ys.map((y, idx) => ({
+        id: `d${idx}`,
+        name: `D${idx}`,
+        dir: 'in',
+        side: 'left',
+        x: -hw,
+        y,
+        bitWidth: 1,
+      }));
+      pins.push({ id: 'y', name: 'Y', dir: 'out', side: 'right', x: hw, y: -10, bitWidth: sel });
+      pins.push({ id: 'valid', name: 'V', dir: 'out', side: 'right', x: hw, y: 10, bitWidth: 1 });
+      return pins;
+    }
+
     case 'HALF_ADDER':
       return [
         { id: 'a', name: 'A', dir: 'in', side: 'left', x: -hw, y: -10, bitWidth: 1 },
@@ -942,6 +1066,41 @@ export function getGatePins(gate: GateInstance, project?: ProjectDocument): PinD
         { id: 'cout', name: 'Cout', dir: 'out', side: 'right', x: hw, y: 10, bitWidth: 1 },
       ];
 
+    case 'SUBTRACTOR':
+      if (p.hasBorrowIn === true) {
+        return [
+          { id: 'a', name: 'A', dir: 'in', side: 'left', x: -hw, y: -20, bitWidth: bw },
+          { id: 'b', name: 'B', dir: 'in', side: 'left', x: -hw, y: 0, bitWidth: bw },
+          { id: 'bin', name: 'Bin', dir: 'in', side: 'left', x: -hw, y: 20, bitWidth: 1 },
+          { id: 'd', name: 'D', dir: 'out', side: 'right', x: hw, y: -10, bitWidth: bw },
+          { id: 'bout', name: 'Bout', dir: 'out', side: 'right', x: hw, y: 10, bitWidth: 1 },
+        ];
+      }
+      return [
+        { id: 'a', name: 'A', dir: 'in', side: 'left', x: -hw, y: -10, bitWidth: bw },
+        { id: 'b', name: 'B', dir: 'in', side: 'left', x: -hw, y: 10, bitWidth: bw },
+        { id: 'd', name: 'D', dir: 'out', side: 'right', x: hw, y: -10, bitWidth: bw },
+        { id: 'bout', name: 'Bout', dir: 'out', side: 'right', x: hw, y: 10, bitWidth: 1 },
+      ];
+
+    case 'MULTIPLIER': {
+      const outW = Math.max(1, Math.min(64, p.outBitWidth ?? Math.min(64, bw * 2)));
+      return [
+        { id: 'a', name: 'A', dir: 'in', side: 'left', x: -hw, y: -10, bitWidth: bw },
+        { id: 'b', name: 'B', dir: 'in', side: 'left', x: -hw, y: 10, bitWidth: bw },
+        { id: 'p', name: 'P', dir: 'out', side: 'right', x: hw, y: 0, bitWidth: outW },
+      ];
+    }
+
+    case 'SHIFTER': {
+      const shamtW = Math.max(1, Math.ceil(Math.log2(Math.max(2, bw))));
+      return [
+        { id: 'in', name: 'A', dir: 'in', side: 'left', x: -hw, y: -10, bitWidth: bw },
+        { id: 'shamt', name: 'S', dir: 'in', side: 'left', x: -hw, y: 10, bitWidth: shamtW },
+        { id: 'out', name: 'Y', dir: 'out', side: 'right', x: hw, y: 0, bitWidth: bw },
+      ];
+    }
+
     case 'COMPARATOR':
       return [
         { id: 'a', name: 'A', dir: 'in', side: 'left', x: -hw, y: -10, bitWidth: bw },
@@ -967,12 +1126,13 @@ export function getGatePins(gate: GateInstance, project?: ProjectDocument): PinD
         { id: 'qn', name: 'Q̄', dir: 'out', side: 'right', x: hw, y: 10, bitWidth: bw },
       ];
 
-    case 'D_FF':
+    case 'D_FF': {
+      const rstName = p.resetActiveLow ? '~{RST}' : 'RST';
       if (p.hasEnable === false) {
         return [
           { id: 'd', name: 'D', dir: 'in', side: 'left', x: -hw, y: -10, bitWidth: bw },
           { id: 'clk', name: 'CLK', dir: 'in', side: 'left', x: -hw, y: 10, bitWidth: 1 },
-          { id: 'rst', name: 'RST', dir: 'in', side: 'bottom', x: 0, y: hh, bitWidth: 1 },
+          { id: 'rst', name: rstName, dir: 'in', side: 'bottom', x: 0, y: hh, bitWidth: 1 },
           { id: 'q', name: 'Q', dir: 'out', side: 'right', x: hw, y: -10, bitWidth: bw },
           { id: 'qn', name: 'Q̄', dir: 'out', side: 'right', x: hw, y: 10, bitWidth: bw },
         ];
@@ -981,36 +1141,42 @@ export function getGatePins(gate: GateInstance, project?: ProjectDocument): PinD
         { id: 'd', name: 'D', dir: 'in', side: 'left', x: -hw, y: -20, bitWidth: bw },
         { id: 'clk', name: 'CLK', dir: 'in', side: 'left', x: -hw, y: 0, bitWidth: 1 },
         { id: 'en', name: 'EN', dir: 'in', side: 'left', x: -hw, y: 20, bitWidth: 1 },
-        { id: 'rst', name: 'RST', dir: 'in', side: 'bottom', x: 0, y: hh, bitWidth: 1 },
+        { id: 'rst', name: rstName, dir: 'in', side: 'bottom', x: 0, y: hh, bitWidth: 1 },
         { id: 'q', name: 'Q', dir: 'out', side: 'right', x: hw, y: -10, bitWidth: bw },
         { id: 'qn', name: 'Q̄', dir: 'out', side: 'right', x: hw, y: 10, bitWidth: bw },
       ];
+    }
 
-    case 'JK_FF':
+    case 'JK_FF': {
+      const rstName = p.resetActiveLow ? '~{RST}' : 'RST';
       return [
         { id: 'j', name: 'J', dir: 'in', side: 'left', x: -hw, y: -20, bitWidth: 1 },
         { id: 'clk', name: 'CLK', dir: 'in', side: 'left', x: -hw, y: 0, bitWidth: 1 },
         { id: 'k', name: 'K', dir: 'in', side: 'left', x: -hw, y: 20, bitWidth: 1 },
-        { id: 'rst', name: 'RST', dir: 'in', side: 'bottom', x: 0, y: hh, bitWidth: 1 },
+        { id: 'rst', name: rstName, dir: 'in', side: 'bottom', x: 0, y: hh, bitWidth: 1 },
         { id: 'q', name: 'Q', dir: 'out', side: 'right', x: hw, y: -10, bitWidth: 1 },
         { id: 'qn', name: 'Q̄', dir: 'out', side: 'right', x: hw, y: 10, bitWidth: 1 },
       ];
+    }
 
-    case 'T_FF':
+    case 'T_FF': {
+      const rstName = p.resetActiveLow ? '~{RST}' : 'RST';
       return [
         { id: 't', name: 'T', dir: 'in', side: 'left', x: -hw, y: -10, bitWidth: 1 },
         { id: 'clk', name: 'CLK', dir: 'in', side: 'left', x: -hw, y: 10, bitWidth: 1 },
-        { id: 'rst', name: 'RST', dir: 'in', side: 'bottom', x: 0, y: hh, bitWidth: 1 },
+        { id: 'rst', name: rstName, dir: 'in', side: 'bottom', x: 0, y: hh, bitWidth: 1 },
         { id: 'q', name: 'Q', dir: 'out', side: 'right', x: hw, y: -10, bitWidth: 1 },
         { id: 'qn', name: 'Q̄', dir: 'out', side: 'right', x: hw, y: 10, bitWidth: 1 },
       ];
+    }
 
-    case 'REGISTER':
+    case 'REGISTER': {
+      const clrName = p.resetActiveLow ? '~{CLR}' : 'CLR';
       if (p.hasEnable === false) {
         return [
           { id: 'd', name: 'D', dir: 'in', side: 'left', x: -hw, y: -10, bitWidth: bw },
           { id: 'clk', name: 'CLK', dir: 'in', side: 'left', x: -hw, y: 10, bitWidth: 1 },
-          { id: 'clr', name: 'CLR', dir: 'in', side: 'bottom', x: 0, y: hh, bitWidth: 1 },
+          { id: 'clr', name: clrName, dir: 'in', side: 'bottom', x: 0, y: hh, bitWidth: 1 },
           { id: 'q', name: 'Q', dir: 'out', side: 'right', x: hw, y: 0, bitWidth: bw },
         ];
       }
@@ -1018,18 +1184,35 @@ export function getGatePins(gate: GateInstance, project?: ProjectDocument): PinD
         { id: 'd', name: 'D', dir: 'in', side: 'left', x: -hw, y: -20, bitWidth: bw },
         { id: 'clk', name: 'CLK', dir: 'in', side: 'left', x: -hw, y: 0, bitWidth: 1 },
         { id: 'en', name: 'EN', dir: 'in', side: 'left', x: -hw, y: 20, bitWidth: 1 },
-        { id: 'clr', name: 'CLR', dir: 'in', side: 'bottom', x: 0, y: hh, bitWidth: 1 },
+        { id: 'clr', name: clrName, dir: 'in', side: 'bottom', x: 0, y: hh, bitWidth: 1 },
         { id: 'q', name: 'Q', dir: 'out', side: 'right', x: hw, y: 0, bitWidth: bw },
       ];
+    }
 
-    case 'COUNTER':
+    case 'COUNTER': {
+      const clrName = p.resetActiveLow ? '~{CLR}' : 'CLR';
       return [
         { id: 'clk', name: 'CLK', dir: 'in', side: 'left', x: -hw, y: -20, bitWidth: 1 },
         { id: 'en', name: 'EN', dir: 'in', side: 'left', x: -hw, y: 0, bitWidth: 1 },
-        { id: 'clr', name: 'CLR', dir: 'in', side: 'left', x: -hw, y: 20, bitWidth: 1 },
+        { id: 'clr', name: clrName, dir: 'in', side: 'left', x: -hw, y: 20, bitWidth: 1 },
         { id: 'q', name: 'Q', dir: 'out', side: 'right', x: hw, y: -10, bitWidth: bw },
         { id: 'ovf', name: 'OVF', dir: 'out', side: 'right', x: hw, y: 10, bitWidth: 1 },
       ];
+    }
+
+    case 'SHIFT_REG': {
+      const clrName = p.resetActiveLow ? '~{CLR}' : 'CLR';
+      return [
+        { id: 'sin', name: 'SI', dir: 'in', side: 'left', x: -hw, y: -40, bitWidth: 1 },
+        { id: 'clk', name: 'CLK', dir: 'in', side: 'left', x: -hw, y: -20, bitWidth: 1 },
+        { id: 'en', name: 'EN', dir: 'in', side: 'left', x: -hw, y: 0, bitWidth: 1 },
+        { id: 'load', name: 'LD', dir: 'in', side: 'left', x: -hw, y: 20, bitWidth: 1 },
+        { id: 'd', name: 'D', dir: 'in', side: 'left', x: -hw, y: 40, bitWidth: bw },
+        { id: 'clr', name: clrName, dir: 'in', side: 'bottom', x: 0, y: hh, bitWidth: 1 },
+        { id: 'q', name: 'Q', dir: 'out', side: 'right', x: hw, y: -10, bitWidth: bw },
+        { id: 'sout', name: 'SO', dir: 'out', side: 'right', x: hw, y: 10, bitWidth: 1 },
+      ];
+    }
 
     case 'RAM': {
       const ab = Math.max(1, Math.min(8, p.addrBits ?? 4));
@@ -1126,12 +1309,12 @@ const REPLACEMENT_GROUPS: GateType[][] = [
   ['TOGGLE', 'BUTTON', 'CLOCK', 'CONST', 'MODULE_IN'],
   ['LED', 'NUM_DISPLAY', 'SEVEN_SEG', 'MODULE_OUT'],
   ['AND', 'OR', 'NAND', 'NOR', 'XOR', 'XNOR'],
-  ['NOT', 'BUF', 'TRIBUF'],
-  ['MUX', 'DEMUX', 'DECODER'],
-  ['HALF_ADDER', 'FULL_ADDER', 'ADDER', 'COMPARATOR'],
-  ['D_FF', 'REGISTER', 'D_LATCH', 'SR_LATCH', 'JK_FF', 'T_FF', 'COUNTER'],
+  ['NOT', 'BUF', 'TRIBUF', 'REDUCE'],
+  ['MUX', 'DEMUX', 'DECODER', 'PRIORITY_ENCODER'],
+  ['HALF_ADDER', 'FULL_ADDER', 'ADDER', 'SUBTRACTOR', 'MULTIPLIER', 'SHIFTER', 'COMPARATOR'],
+  ['D_FF', 'REGISTER', 'D_LATCH', 'SR_LATCH', 'JK_FF', 'T_FF', 'COUNTER', 'SHIFT_REG'],
   ['RAM', 'ROM'],
-  ['TUNNEL', 'SPLITTER', 'IFACE_BUNDLE'],
+  ['TUNNEL', 'SPLITTER', 'BIT_EXT', 'IFACE_BUNDLE'],
 ];
 
 /** Return quick-swap compatible component types for the given gate type (excluding itself) */
@@ -1160,6 +1343,8 @@ export function buildReplacementGate(
     newType !== 'JK_FF' &&
     newType !== 'T_FF' &&
     newType !== 'DECODER' &&
+    newType !== 'PRIORITY_ENCODER' &&
+    newType !== 'BIT_EXT' &&
     newType !== 'SEVEN_SEG' &&
     newType !== 'SUBCIRCUIT'
   ) {
@@ -1177,8 +1362,14 @@ export function buildReplacementGate(
   ) {
     nextProps.inputCount = oldProps.inputCount;
   }
-  if (oldProps.selectBits !== undefined && ['MUX', 'DEMUX', 'DECODER'].includes(newType)) {
-    nextProps.selectBits = oldProps.selectBits;
+  if (
+    oldProps.selectBits !== undefined &&
+    ['MUX', 'DEMUX', 'DECODER', 'PRIORITY_ENCODER'].includes(newType)
+  ) {
+    nextProps.selectBits =
+      newType === 'PRIORITY_ENCODER'
+        ? Math.max(2, Math.min(3, oldProps.selectBits))
+        : oldProps.selectBits;
   }
   if (oldProps.value !== undefined && ['TOGGLE', 'CONST', 'MODULE_IN'].includes(newType)) {
     nextProps.value = oldProps.value;
@@ -1192,8 +1383,19 @@ export function buildReplacementGate(
   if (oldProps.hasCarryIn !== undefined && newType === 'ADDER') {
     nextProps.hasCarryIn = oldProps.hasCarryIn;
   }
+  if (oldProps.hasBorrowIn !== undefined && newType === 'SUBTRACTOR') {
+    nextProps.hasBorrowIn = oldProps.hasBorrowIn;
+  }
+  if (oldProps.signed !== undefined && ['COMPARATOR', 'MULTIPLIER'].includes(newType)) {
+    nextProps.signed = oldProps.signed;
+  }
   if (oldProps.hasEnable !== undefined && ['D_FF', 'REGISTER'].includes(newType)) {
     nextProps.hasEnable = oldProps.hasEnable;
+  }
+  if (['D_FF', 'JK_FF', 'T_FF', 'REGISTER', 'COUNTER', 'SHIFT_REG'].includes(newType)) {
+    if (oldProps.resetActiveLow !== undefined) nextProps.resetActiveLow = oldProps.resetActiveLow;
+    if (oldProps.syncReset !== undefined) nextProps.syncReset = oldProps.syncReset;
+    if (oldProps.resetValue !== undefined) nextProps.resetValue = oldProps.resetValue;
   }
   if (newType === 'SUBCIRCUIT' && newSubcircuitId) {
     nextProps.subcircuitId = newSubcircuitId;

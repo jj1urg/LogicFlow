@@ -31,6 +31,7 @@ export type GateType =
   // Wiring & Buses
   | 'TUNNEL'
   | 'SPLITTER'
+  | 'BIT_EXT'
   | 'IFACE_BUNDLE'
   // Basic Logic Gates
   | 'AND'
@@ -42,13 +43,18 @@ export type GateType =
   | 'XNOR'
   | 'BUF'
   | 'TRIBUF'
+  | 'REDUCE'
   // Combinational
   | 'MUX'
   | 'DEMUX'
   | 'DECODER'
+  | 'PRIORITY_ENCODER'
   | 'HALF_ADDER'
   | 'FULL_ADDER'
   | 'ADDER'
+  | 'SUBTRACTOR'
+  | 'MULTIPLIER'
+  | 'SHIFTER'
   | 'COMPARATOR'
   // Sequential
   | 'SR_LATCH'
@@ -58,6 +64,7 @@ export type GateType =
   | 'T_FF'
   | 'REGISTER'
   | 'COUNTER'
+  | 'SHIFT_REG'
   // Memory
   | 'RAM'
   | 'ROM'
@@ -132,8 +139,30 @@ export interface GateProps {
   clockHigh?: boolean;
   /** Whether multi-bit ADDER exposes a Carry-In (Cin) pin (defaults to true when omitted for backward compatibility) */
   hasCarryIn?: boolean;
+  /** Whether SUBTRACTOR exposes a Borrow-In (Bin) pin (defaults to false) */
+  hasBorrowIn?: boolean;
   /** Whether D_FF / REGISTER exposes an Enable (EN) pin (defaults to true when omitted for backward compatibility) */
   hasEnable?: boolean;
+  /** Signed two's complement interpretation for COMPARATOR / MULTIPLIER */
+  signed?: boolean;
+  /** Input bit width for BIT_EXT */
+  inBitWidth?: number;
+  /** Output bit width for MULTIPLIER / BIT_EXT */
+  outBitWidth?: number;
+  /** Extension mode for BIT_EXT: 'sign' or 'zero' */
+  extMode?: 'sign' | 'zero';
+  /** Barrel shift mode for SHIFTER */
+  shiftMode?: 'shl' | 'shr' | 'ashr';
+  /** Bitwise reduction operator for REDUCE */
+  reduceOp?: 'and' | 'or' | 'xor' | 'nand' | 'nor' | 'xnor';
+  /** Shift direction for SHIFT_REG */
+  shiftDir?: 'left' | 'right';
+  /** Active-low reset / clear (~{RST} / ~{CLR}) for sequential gates */
+  resetActiveLow?: boolean;
+  /** Synchronous reset (clock edge only) instead of async reset */
+  syncReset?: boolean;
+  /** Reset / power-on value literal (default '0') for D_FF, REGISTER, COUNTER, SHIFT_REG */
+  resetValue?: string;
 }
 
 export interface GateInstance {

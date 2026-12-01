@@ -476,19 +476,158 @@ export function addVectors(
   return { sum: { width, bits }, cout: carry === 1 ? BIT_1 : BIT_0 };
 }
 
+export function toUnsignedBigInt(val: LogicValue): bigint | null {
+  let acc = 0n;
+  for (let i = 0; i < val.width; i++) {
+    const b = val.bits[i];
+    if (b !== BIT_0 && b !== BIT_1) return null;
+    if (b === BIT_1) acc |= 1n << BigInt(i);
+  }
+  return acc;
+}
+
+export function toSignedBigInt(val: LogicValue): bigint | null {
+  const u = toUnsignedBigInt(val);
+  if (u === null || val.width <= 0) return u;
+  const signMask = 1n << BigInt(val.width - 1);
+  return (u & signMask) !== 0n ? u - (1n << BigInt(val.width)) : u;
+}
+
+export function fromBigInt(val: bigint, width: number): LogicValue {
+  const bits: Bit[] = [];
+  for (let i = 0; i < width; i++) {
+    bits.push(((val >> BigInt(i)) & 1n) === 1n ? BIT_1 : BIT_0);
+  }
+  return { width, bits };
+}
+
+export function subtractVectors(
+  a: LogicValue,
+  b: LogicValue,
+  bin: Bit,
+  width: number,
+): { diff: LogicValue; bout: Bit } {
+  const aR = resizeValue(a, width, BIT_0);
+  const bR = resizeValue(b, width, BIT_0);
+  const hasUnknown =
+    bin === BIT_X ||
+    bin === BIT_Z ||
+    aR.bits.some((bit) => bit === BIT_X || bit === BIT_Z) ||
+    bR.bits.some((bit) => bit === BIT_X || bit === BIT_Z);
+  if (hasUnknown) {
+    return { diff: makeUniform(BIT_X, width), bout: BIT_X };
+  }
+  const bits: Bit[] = [];
+  let borrow = bin === BIT_1 ? 1 : 0;
+  for (let i = 0; i < width; i++) {
+    const av = aR.bits[i] === BIT_1 ? 1 : 0;
+    const bv = bR.bits[i] === BIT_1 ? 1 : 0;
+    const d = av - bv - borrow;
+    if (d < 0) {
+      bits.push(((d + 2) & 1) === 1 ? BIT_1 : BIT_0);
+      borrow = 1;
+    } else {
+      bits.push((d & 1) === 1 ? BIT_1 : BIT_0);
+      borrow = 0;
+    }
+  }
+  return { diff: { width, bits }, bout: borrow === 1 ? BIT_1 : BIT_0 };
+}
+
+export function multiplyVectors(
+  a: LogicValue,
+  b: LogicValue,
+  inWidth: number,
+  outWidth: number,
+  signed = false,
+): LogicValue {
+  const aR = resizeValue(a, inWidth, BIT_0);
+  const bR = resizeValue(b, inWidth, BIT_0);
+  const va = signed ? toSignedBigInt(aR) : toUnsignedBigInt(aR);
+  const vb = signed ? toSignedBigInt(bR) : toUnsignedBigInt(bR);
+  if (va === null || vb === null) {
+    return makeUniform(BIT_X, outWidth);
+  }
+  return fromBigInt(va * vb, outWidth);
+}
+
+export function shiftVector(
+  a: LogicValue,
+  shamt: LogicValue,
+  width: number,
+  mode: 'shl' | 'shr' | 'ashr',
+): LogicValue {
+  const s = toUnsignedInt(shamt);
+  if (s === null) {
+    return makeUniform(BIT_X, width);
+  }
+  const aR = resizeValue(a, width, BIT_0);
+  const bits: Bit[] = [];
+  const signBit = width > 0 ? bitBuf(aR.bits[width - 1]) : BIT_0;
+  for (let i = 0; i < width; i++) {
+    if (mode === 'shl') {
+      const src = i - s;
+      bits.push(src >= 0 && src < width ? bitBuf(aR.bits[src]) : BIT_0);
+    } else {
+      const src = i + s;
+      bits.push(src >= 0 && src < width ? bitBuf(aR.bits[src]) : mode === 'ashr' ? signBit : BIT_0);
+    }
+  }
+  return { width, bits };
+}
+
+export function reduceVector(
+  a: LogicValue,
+  op: 'and' | 'or' | 'xor' | 'nand' | 'nor' | 'xnor',
+): Bit {
+  if (a.width <= 0) {
+    if (op === 'and' || op === 'nor' || op === 'xnor') return BIT_1;
+    return BIT_0;
+  }
+  let acc: Bit = bitBuf(a.bits[0]);
+  for (let i = 1; i < a.width; i++) {
+    const b = a.bits[i];
+    if (op === 'and' || op === 'nand') acc = bitAnd(acc, b);
+    else if (op === 'or' || op === 'nor') acc = bitOr(acc, b);
+    else acc = bitXor(acc, b);
+  }
+  if (op === 'nand' || op === 'nor' || op === 'xnor') {
+    acc = bitNot(acc);
+  }
+  return acc;
+}
+
+export function extendVector(
+  a: LogicValue,
+  inWidth: number,
+  outWidth: number,
+  mode: 'sign' | 'zero',
+): LogicValue {
+  const aR = resizeValue(a, inWidth, BIT_0);
+  const padBit: Bit = mode === 'sign' && inWidth > 0 ? bitBuf(aR.bits[inWidth - 1]) : BIT_0;
+  const bits: Bit[] = [];
+  for (let i = 0; i < outWidth; i++) {
+    bits.push(i < inWidth ? bitBuf(aR.bits[i]) : padBit);
+  }
+  return { width: outWidth, bits };
+}
+
 export function compareVectors(
   a: LogicValue,
   b: LogicValue,
   width: number,
+  signed = false,
 ): { lt: Bit; eq: Bit; gt: Bit } {
-  const ua = toUnsignedInt(resizeValue(a, width, BIT_0));
-  const ub = toUnsignedInt(resizeValue(b, width, BIT_0));
-  if (ua === null || ub === null) {
+  const aR = resizeValue(a, width, BIT_0);
+  const bR = resizeValue(b, width, BIT_0);
+  const va = signed ? toSignedBigInt(aR) : toUnsignedBigInt(aR);
+  const vb = signed ? toSignedBigInt(bR) : toUnsignedBigInt(bR);
+  if (va === null || vb === null) {
     return { lt: BIT_X, eq: BIT_X, gt: BIT_X };
   }
   return {
-    lt: ua < ub ? BIT_1 : BIT_0,
-    eq: ua === ub ? BIT_1 : BIT_0,
-    gt: ua > ub ? BIT_1 : BIT_0,
+    lt: va < vb ? BIT_1 : BIT_0,
+    eq: va === vb ? BIT_1 : BIT_0,
+    gt: va > vb ? BIT_1 : BIT_0,
   };
 }

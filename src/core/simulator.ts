@@ -12,14 +12,19 @@ import {
   bitOr,
   bitXor,
   compareVectors,
+  extendVector,
   fitValueWidth,
   fromInt,
   fromLiteral,
   hasBusContention,
   LogicValue,
   makeUniform,
+  multiplyVectors,
+  reduceVector,
   resizeValue,
   resolveValues,
+  shiftVector,
+  subtractVectors,
   toUnsignedInt,
   valuesEqual,
   vecReduce,
@@ -348,6 +353,12 @@ export function simulateCompiledCircuit(
   const pendingNextReg = new Map<string, LogicValue>();
   const pendingRamWrites: { gateId: string; addr: number; data: number; size: number }[] = [];
 
+  const getSeqResetValue = (gate: GateInstance, width: number): LogicValue => {
+    const raw = gate.props.resetValue?.trim();
+    if (!raw || raw === '0') return makeUniform(BIT_0, width);
+    return fromLiteral(raw, width);
+  };
+
   // Pre-seed registers & RAM in seqState
   for (const gate of circuit.gates) {
     if (
@@ -357,11 +368,12 @@ export function simulateCompiledCircuit(
       gate.type === 'JK_FF' ||
       gate.type === 'T_FF' ||
       gate.type === 'REGISTER' ||
-      gate.type === 'COUNTER'
+      gate.type === 'COUNTER' ||
+      gate.type === 'SHIFT_REG'
     ) {
       const bw = Math.max(1, gate.props.bitWidth ?? 1);
       if (!seqState.registers[gate.id] || seqState.registers[gate.id].width !== bw) {
-        seqState.registers[gate.id] = makeUniform(BIT_0, bw);
+        seqState.registers[gate.id] = getSeqResetValue(gate, bw);
       }
     }
     if (gate.type === 'RAM') {
@@ -454,6 +466,15 @@ export function simulateCompiledCircuit(
         break;
       }
 
+      case 'BIT_EXT': {
+        const inW = Math.max(1, Math.min(64, p.inBitWidth ?? 4));
+        const outW = Math.max(1, Math.min(64, p.outBitWidth ?? 8));
+        const mode = p.extMode ?? 'sign';
+        const val = readPinFn(gate.id, 'in', inW);
+        drivePinFn(gate.id, 'out', extendVector(val, inW, outW, mode));
+        break;
+      }
+
       case 'IFACE_BUNDLE': {
         const fields = p.interfaceFields ?? [];
         const total = getInterfaceTotalWidth(p);
@@ -494,6 +515,12 @@ export function simulateCompiledCircuit(
         const triOut = vecTriBuf(a, en);
         if (recordSideEffects) gateInternalValues[gate.id] = triOut;
         drivePinFn(gate.id, 'out', triOut);
+        break;
+      }
+      case 'REDUCE': {
+        const a = readPinFn(gate.id, 'in0', bw);
+        const op = p.reduceOp ?? 'or';
+        drivePinFn(gate.id, 'out', { width: 1, bits: [reduceVector(a, op)] });
         break;
       }
       case 'AND':
@@ -608,6 +635,35 @@ export function simulateCompiledCircuit(
         break;
       }
 
+      case 'PRIORITY_ENCODER': {
+        const selBits = Math.max(2, Math.min(3, p.selectBits ?? 2));
+        const ins = 1 << selBits;
+        let winner = -1;
+        let hitUnknown = false;
+        for (let i = ins - 1; i >= 0; i--) {
+          const b = readPinFn(gate.id, `d${i}`, 1).bits[0];
+          if (b === BIT_1) {
+            winner = i;
+            break;
+          }
+          if (b === BIT_X) {
+            hitUnknown = true;
+            break;
+          }
+        }
+        if (winner >= 0) {
+          drivePinFn(gate.id, 'y', fromInt(winner, selBits));
+          drivePinFn(gate.id, 'valid', { width: 1, bits: [BIT_1] });
+        } else if (hitUnknown) {
+          drivePinFn(gate.id, 'y', makeUniform(BIT_X, selBits));
+          drivePinFn(gate.id, 'valid', { width: 1, bits: [BIT_X] });
+        } else {
+          drivePinFn(gate.id, 'y', makeUniform(BIT_0, selBits));
+          drivePinFn(gate.id, 'valid', { width: 1, bits: [BIT_0] });
+        }
+        break;
+      }
+
       case 'HALF_ADDER': {
         const a = readPinFn(gate.id, 'a', 1).bits[0];
         const b = readPinFn(gate.id, 'b', 1).bits[0];
@@ -632,10 +688,43 @@ export function simulateCompiledCircuit(
         break;
       }
 
+      case 'SUBTRACTOR': {
+        const a = readPinFn(gate.id, 'a', bw);
+        const b = readPinFn(gate.id, 'b', bw);
+        const hasBin = p.hasBorrowIn === true;
+        const binRaw = hasBin ? readPinFn(gate.id, 'bin', 1).bits[0] : BIT_0;
+        const bin = binRaw === BIT_Z ? BIT_0 : binRaw;
+        const { diff, bout } = subtractVectors(a, b, bin, bw);
+        drivePinFn(gate.id, 'd', diff);
+        drivePinFn(gate.id, 'bout', { width: 1, bits: [bout] });
+        break;
+      }
+
+      case 'MULTIPLIER': {
+        const outW = Math.max(1, Math.min(64, p.outBitWidth ?? Math.min(64, bw * 2)));
+        const a = readPinFn(gate.id, 'a', bw);
+        const b = readPinFn(gate.id, 'b', bw);
+        drivePinFn(gate.id, 'p', multiplyVectors(a, b, bw, outW, Boolean(p.signed)));
+        break;
+      }
+
+      case 'SHIFTER': {
+        const shamtW = Math.max(1, Math.ceil(Math.log2(Math.max(2, bw))));
+        const a = readPinFn(gate.id, 'in', bw);
+        const shamtRaw = readPinFn(gate.id, 'shamt', shamtW);
+        const shamt: LogicValue = {
+          width: shamtW,
+          bits: shamtRaw.bits.map((b) => (b === BIT_Z ? BIT_0 : b)),
+        };
+        const mode = p.shiftMode ?? 'shl';
+        drivePinFn(gate.id, 'out', shiftVector(a, shamt, bw, mode));
+        break;
+      }
+
       case 'COMPARATOR': {
         const a = readPinFn(gate.id, 'a', bw);
         const b = readPinFn(gate.id, 'b', bw);
-        const { lt, eq, gt } = compareVectors(a, b, bw);
+        const { lt, eq, gt } = compareVectors(a, b, bw, Boolean(p.signed));
         drivePinFn(gate.id, 'lt', { width: 1, bits: [lt] });
         drivePinFn(gate.id, 'eq', { width: 1, bits: [eq] });
         drivePinFn(gate.id, 'gt', { width: 1, bits: [gt] });
@@ -682,21 +771,30 @@ export function simulateCompiledCircuit(
       case 'JK_FF':
       case 'T_FF':
       case 'REGISTER':
-      case 'COUNTER': {
-        const qCur = seqState.registers[gate.id] ?? makeUniform(BIT_0, bw);
-        const rstPin = gate.type === 'REGISTER' || gate.type === 'COUNTER' ? 'clr' : 'rst';
+      case 'COUNTER':
+      case 'SHIFT_REG': {
+        const resetVal = getSeqResetValue(gate, bw);
+        const qCur = seqState.registers[gate.id] ?? resetVal;
+        const rstPin =
+          gate.type === 'REGISTER' || gate.type === 'COUNTER' || gate.type === 'SHIFT_REG'
+            ? 'clr'
+            : 'rst';
         const rst = readPinFn(gate.id, rstPin, 1).bits[0];
+        const rstActive = gate.props.resetActiveLow ? rst === BIT_0 : rst === BIT_1;
+        const isSyncReset = Boolean(gate.props.syncReset);
         const clk = readPinFn(gate.id, 'clk', 1).bits[0];
         const prevClk = seqState.prevClock[gate.id] ?? BIT_0;
         const rising = prevClk === BIT_0 && clk === BIT_1;
 
         let qOut = qCur;
-        if (rst === BIT_1) {
-          qOut = makeUniform(BIT_0, bw);
+        if (!isSyncReset && rstActive) {
+          qOut = resetVal;
           if (recordSideEffects) pendingNextReg.set(gate.id, qOut);
         } else if (rising && recordSideEffects) {
           pendingClockEdges.set(gate.id, true);
-          if (gate.type === 'D_FF' || gate.type === 'REGISTER') {
+          if (isSyncReset && rstActive) {
+            pendingNextReg.set(gate.id, resetVal);
+          } else if (gate.type === 'D_FF' || gate.type === 'REGISTER') {
             const hasEn = gate.props.hasEnable !== false;
             const enRaw = hasEn ? readPinFn(gate.id, 'en', 1).bits[0] : BIT_1;
             const en = enRaw === BIT_Z ? BIT_1 : enRaw;
@@ -731,6 +829,30 @@ export function simulateCompiledCircuit(
               const nextU = curU === null ? 0 : (curU + 1) & maxMask;
               pendingNextReg.set(gate.id, fromInt(nextU, bw));
             }
+          } else if (gate.type === 'SHIFT_REG') {
+            const enRaw = readPinFn(gate.id, 'en', 1).bits[0];
+            const en = enRaw === BIT_Z ? BIT_1 : enRaw;
+            if (en === BIT_1) {
+              const ldRaw = readPinFn(gate.id, 'load', 1).bits[0];
+              const ld = ldRaw === BIT_Z ? BIT_0 : ldRaw;
+              if (ld === BIT_1) {
+                const d = readPinFn(gate.id, 'd', bw);
+                pendingNextReg.set(gate.id, vecUnary(d, bitBuf));
+              } else {
+                const sinRaw = readPinFn(gate.id, 'sin', 1).bits[0];
+                const sinBit = sinRaw === BIT_Z ? BIT_0 : bitBuf(sinRaw);
+                const dir = gate.props.shiftDir ?? 'right';
+                const nextBits: Bit[] = [];
+                if (dir === 'left') {
+                  nextBits.push(sinBit);
+                  for (let i = 1; i < bw; i++) nextBits.push(bitBuf(qCur.bits[i - 1]));
+                } else {
+                  for (let i = 0; i < bw - 1; i++) nextBits.push(bitBuf(qCur.bits[i + 1]));
+                  nextBits.push(sinBit);
+                }
+                pendingNextReg.set(gate.id, { width: bw, bits: nextBits });
+              }
+            }
           }
         }
 
@@ -743,6 +865,10 @@ export function simulateCompiledCircuit(
           const maxVal = (1 << bw) - 1;
           const ovf: Bit = curU === null ? BIT_X : curU === maxVal ? BIT_1 : BIT_0;
           drivePinFn(gate.id, 'ovf', { width: 1, bits: [ovf] });
+        } else if (gate.type === 'SHIFT_REG') {
+          const dir = gate.props.shiftDir ?? 'right';
+          const soutBit = dir === 'left' ? qOut.bits[bw - 1] : qOut.bits[0];
+          drivePinFn(gate.id, 'sout', { width: 1, bits: [soutBit ?? BIT_0] });
         }
         break;
       }
@@ -1124,6 +1250,7 @@ export function simulateCompiledCircuit(
         gate.type === 'T_FF' ||
         gate.type === 'REGISTER' ||
         gate.type === 'COUNTER' ||
+        gate.type === 'SHIFT_REG' ||
         gate.type === 'RAM'
       ) {
         const clk = readPin(gate.id, 'clk', 1).bits[0];

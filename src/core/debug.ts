@@ -139,7 +139,15 @@ export function getDefaultWatchPin(
   if (outPins.length > 0) {
     const preferred =
       outPins.find(
-        (p) => p.id === 'out' || p.id === 'q' || p.id === 's' || p.id === 'dout' || p.id === 'bus',
+        (p) =>
+          p.id === 'out' ||
+          p.id === 'q' ||
+          p.id === 's' ||
+          p.id === 'd' ||
+          p.id === 'p' ||
+          p.id === 'y' ||
+          p.id === 'dout' ||
+          p.id === 'bus',
       ) ?? outPins[0];
     return { pinId: preferred.id, pinName: preferred.name, bitWidth: preferred.bitWidth };
   }
@@ -184,7 +192,8 @@ export function buildPinWatchLabel(gate: GateInstance, pinId: string, pinName?: 
     gate.type === 'NUM_DISPLAY' ||
     gate.type === 'D_FF' ||
     gate.type === 'REGISTER' ||
-    gate.type === 'COUNTER'
+    gate.type === 'COUNTER' ||
+    gate.type === 'SHIFT_REG'
   ) {
     return base;
   }

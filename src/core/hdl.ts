@@ -322,6 +322,8 @@ interface ParsedFF {
   enExpr?: string;
   rstNet?: string;
   rstActiveLow?: boolean;
+  syncReset?: boolean;
+  resetVal?: string;
 }
 
 interface ParsedModule {
@@ -1384,10 +1386,37 @@ function extractAndSynthesizeAlwaysBlocks(
       initHoldMap.set(t, t);
     }
 
+    const isSyncReset = Boolean(detectedRstNet && detectedRstNet !== asyncRstNet);
+    const resetAssigns = resetInner
+      ? parseProceduralAssignments(resetInner)
+      : new Map<string, string>();
+
     const regAssigns = parseProceduralAssignments(bodyToSynth, initHoldMap);
     for (const [target, rawExpr] of regAssigns.entries()) {
       if (stripOuterParens(rawExpr) === target) continue;
       const { enExpr, dExpr } = extractRegisterEnable(target, rawExpr);
+      let resetVal: string | undefined;
+      const rawRstExpr = resetAssigns.get(target);
+      if (rawRstExpr) {
+        const lit = parseVerilogLiteral(stripOuterParens(rawRstExpr));
+        if (lit) {
+          if (lit.fillChar === '1') {
+            resetVal = '0b' + '1'.repeat(lit.width ?? 32);
+          } else if (
+            !lit.fillChar &&
+            lit.value !== '0' &&
+            lit.value !== '0b0' &&
+            lit.value !== '0x0'
+          ) {
+            resetVal = lit.value;
+          }
+        } else {
+          const ev = evalParamExpr(rawRstExpr, params);
+          if (ev !== null && ev !== 0) {
+            resetVal = ev > 0 ? `0x${ev.toString(16).toUpperCase()}` : String(ev);
+          }
+        }
+      }
       ffs.push({
         target,
         clkNet,
@@ -1395,6 +1424,8 @@ function extractAndSynthesizeAlwaysBlocks(
         enExpr,
         rstNet: detectedRstNet,
         rstActiveLow: detectedRstLow,
+        syncReset: isSyncReset || undefined,
+        resetVal,
       });
     }
   }
@@ -2260,6 +2291,68 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
   if (hasOuterWrappingBraces(expr)) {
     const msbFirst = expandConcatItems(expr, ctx.params);
     if (msbFirst.length > 0) {
+      // Detect explicit sign-extension idiom `{{K{sig[W-1]}}, sig}` or `{K{sig}}` -> single BIT_EXT(sign)
+      const tailItem = stripOuterParens(msbFirst[msbFirst.length - 1]);
+      if (msbFirst.length >= 2 && /^\w+$/.test(tailItem)) {
+        const tailW = ctx.netWidths.get(tailItem);
+        if (tailW && tailW >= 1) {
+          const padCount = msbFirst.length - 1;
+          const allSignBits = msbFirst.slice(0, padCount).every((it) => {
+            const tr = stripOuterParens(it);
+            if (tailW === 1 && tr === tailItem) return true;
+            const sl = parseSliceExpr(tr, ctx.params);
+            return Boolean(
+              sl && sl.base === tailItem && sl.hi === tailW - 1 && sl.lo === tailW - 1,
+            );
+          });
+          if (allSignBits) {
+            const outW = tailW + padCount;
+            const extId = uid('sext');
+            ctx.gates.push({
+              id: extId,
+              type: 'BIT_EXT',
+              x: 0,
+              y: 0,
+              rotation: 0,
+              label: 'SEXT',
+              props: { inBitWidth: tailW, outBitWidth: outW, extMode: 'sign' },
+            });
+            addNetSink(ctx.netPinMap, tailItem, { gateId: extId, pinId: 'in' });
+            const outNet = `__sext_${extId}`;
+            addNetDriver(ctx.netPinMap, outNet, { gateId: extId, pinId: 'out' });
+            ctx.netWidths.set(outNet, outW);
+            ctx.signedNets.add(outNet);
+            return memo(outNet);
+          }
+          // Detect explicit zero-extension idiom `{K'd0, sig}` -> single BIT_EXT(zero)
+          if (msbFirst.length === 2) {
+            const headLit = parseVerilogLiteral(stripOuterParens(msbFirst[0]));
+            if (
+              headLit &&
+              headLit.width &&
+              (headLit.fillChar === '0' || headLit.value === '0' || headLit.value === '0b0')
+            ) {
+              const outW = tailW + headLit.width;
+              const extId = uid('zext');
+              ctx.gates.push({
+                id: extId,
+                type: 'BIT_EXT',
+                x: 0,
+                y: 0,
+                rotation: 0,
+                label: 'ZEXT',
+                props: { inBitWidth: tailW, outBitWidth: outW, extMode: 'zero' },
+              });
+              addNetSink(ctx.netPinMap, tailItem, { gateId: extId, pinId: 'in' });
+              const outNet = `__zext_${extId}`;
+              addNetDriver(ctx.netPinMap, outNet, { gateId: extId, pinId: 'out' });
+              ctx.netWidths.set(outNet, outW);
+              return memo(outNet);
+            }
+          }
+        }
+      }
+
       const lsbFirst = [...msbFirst].reverse();
       const widths = lsbFirst.map((item) => inferExprWidth(item, ctx.netWidths, 1, ctx.params));
       const totalW = widths.reduce((a, b) => a + b, 0);
@@ -2297,21 +2390,36 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
     return expr;
   }
 
-  // Unsupported user function call (e.g. `atan_lut(0)`, `sat16(z_final)`) -> warn cleanly & return X
-  const fnCallM = expr.match(/^(\$?[a-zA-Z_]\w*)\s*\(([\s\S]*)\)$/);
-  if (fnCallM) {
-    const fnName = fnCallM[1];
-    if (fnName === '$signed' || fnName === '$unsigned') {
-      const innerNet = buildExprGate(fnCallM[2], ctx, bitWidth, depth + 1);
-      if (fnName === '$signed') ctx.signedNets.add(innerNet);
-      return memo(innerNet);
+  // Function call (only when the call's parentheses wrap the ENTIRE expression, not `$signed(a) < $signed(b)`)
+  const fnHeadM = expr.match(/^(\$?[a-zA-Z_]\w*)\s*\(/);
+  if (fnHeadM && expr.endsWith(')')) {
+    let pDepth = 0;
+    let wrapsAll = true;
+    for (let k = fnHeadM[0].length - 1; k < expr.length; k++) {
+      if (expr[k] === '(') pDepth++;
+      else if (expr[k] === ')') {
+        pDepth--;
+        if (pDepth === 0 && k < expr.length - 1) {
+          wrapsAll = false;
+          break;
+        }
+      }
     }
-    warnOnce(
-      ctx,
-      `fn:${fnName}`,
-      `[${ctx.modName}] 関数呼び出し "${fnName}(...)" は論理合成未対応のため定数 X として扱いました。`,
-    );
-    return memo(getOrCreateConstNet(bitWidth, `0b${'x'.repeat(bitWidth)}`, `${fnName}()`, ctx));
+    if (wrapsAll && pDepth === 0) {
+      const fnName = fnHeadM[1];
+      const innerArg = expr.slice(fnHeadM[0].length, -1);
+      if (fnName === '$signed' || fnName === '$unsigned') {
+        const innerNet = buildExprGate(innerArg, ctx, bitWidth, depth + 1);
+        if (fnName === '$signed') ctx.signedNets.add(innerNet);
+        return memo(innerNet);
+      }
+      warnOnce(
+        ctx,
+        `fn:${fnName}`,
+        `[${ctx.modName}] 関数呼び出し "${fnName}(...)" は論理合成未対応のため定数 X として扱いました。`,
+      );
+      return memo(getOrCreateConstNet(bitWidth, `0b${'x'.repeat(bitWidth)}`, `${fnName}()`, ctx));
+    }
   }
 
   // 1a. Multi-input MUX detection (chained `(sel == k) ? ...` or synthesized `case`)
@@ -2444,6 +2552,7 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
       | 'LE'
       | 'GE'
       | 'SUB'
+      | 'MUL'
       | 'SHL'
       | 'SHR'
       | 'ASHR'
@@ -2468,7 +2577,8 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
     { ops: ['>>'], kind: 'SHR' },
     { ops: ['+'], kind: 'ADDER' },
     { ops: ['-'], kind: 'SUB' },
-    { ops: ['*', '/', '%'], kind: 'UNSUP_ARITH' },
+    { ops: ['*'], kind: 'MUL' },
+    { ops: ['/', '%'], kind: 'UNSUP_ARITH' },
   ];
 
   for (const lvl of levels) {
@@ -2488,17 +2598,94 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
         );
       }
 
+      if (lvl.kind === 'MUL') {
+        const leftW = inferExprWidth(lhsStr, ctx.netWidths, bitWidth, ctx.params);
+        const rightW = inferExprWidth(rhsStr, ctx.netWidths, bitWidth, ctx.params);
+        const inW = Math.max(1, Math.min(64, Math.max(leftW, rightW)));
+        const leftRaw = buildExprGate(lhsStr, ctx, leftW, depth + 1);
+        const rightRaw = buildExprGate(rhsStr, ctx, rightW, depth + 1);
+        const isSignedLit = (s: string) =>
+          /^-?\d+$/.test(stripOuterParens(s)) || /^\d+'s[bhdo]/i.test(stripOuterParens(s));
+        const leftSigned =
+          /^\$signed\s*\(/.test(stripOuterParens(lhsStr)) || ctx.signedNets.has(leftRaw);
+        const rightSigned =
+          /^\$signed\s*\(/.test(stripOuterParens(rhsStr)) || ctx.signedNets.has(rightRaw);
+        const isSigned =
+          (leftSigned && rightSigned) ||
+          (leftSigned && isSignedLit(rhsStr)) ||
+          (rightSigned && isSignedLit(lhsStr));
+        const leftNet = isSigned
+          ? extendNet(leftRaw, ctx.netWidths.get(leftRaw) ?? leftW, inW, ctx)
+          : zeroExtendNet(leftRaw, ctx.netWidths.get(leftRaw) ?? leftW, inW, ctx);
+        const rightNet = isSigned
+          ? extendNet(rightRaw, ctx.netWidths.get(rightRaw) ?? rightW, inW, ctx)
+          : zeroExtendNet(rightRaw, ctx.netWidths.get(rightRaw) ?? rightW, inW, ctx);
+        const gid = uid('mul');
+        ctx.gates.push({
+          id: gid,
+          type: 'MULTIPLIER',
+          x: 0,
+          y: 0,
+          rotation: 0,
+          label: '',
+          props: { bitWidth: inW, outBitWidth: bitWidth, signed: isSigned || undefined },
+        });
+        addNetSink(ctx.netPinMap, leftNet, { gateId: gid, pinId: 'a' });
+        addNetSink(ctx.netPinMap, rightNet, { gateId: gid, pinId: 'b' });
+        const outNet = `__mul_${gid}`;
+        addNetDriver(ctx.netPinMap, outNet, { gateId: gid, pinId: 'p' });
+        ctx.netWidths.set(outNet, bitWidth);
+        if (isSigned) ctx.signedNets.add(outNet);
+        return memo(outNet);
+      }
+
       if (lvl.kind === 'SHL' || lvl.kind === 'SHR' || lvl.kind === 'ASHR') {
         const shiftAmt = parseConstInt(rhsStr, ctx.params);
         if (shiftAmt === null) {
-          warnOnce(
-            ctx,
-            `varshift:${found.op}`,
-            `[${ctx.modName}] 可変シフト演算 "${found.op}" は未対応のため定数 X として扱いました。`,
-          );
-          return memo(
-            getOrCreateConstNet(bitWidth, `0b${'x'.repeat(bitWidth)}`, `${bitWidth}'bx`, ctx),
-          );
+          // Variable shift -> synthesize SHIFTER barrel shifter!
+          const lhsW = inferExprWidth(lhsStr, ctx.netWidths, bitWidth, ctx.params);
+          const lhsRaw = buildExprGate(lhsStr, ctx, lhsW, depth + 1);
+          const curW = ctx.netWidths.get(lhsRaw) ?? lhsW;
+          const isArith =
+            lvl.kind === 'ASHR' &&
+            (/^\$signed\s*\(/.test(stripOuterParens(lhsStr)) || ctx.signedNets.has(lhsRaw));
+          const lhsNet =
+            curW < bitWidth
+              ? isArith
+                ? extendNet(lhsRaw, curW, bitWidth, ctx)
+                : zeroExtendNet(lhsRaw, curW, bitWidth, ctx)
+              : curW > bitWidth
+                ? synthesizeSlice(lhsRaw, bitWidth - 1, 0, ctx)
+                : lhsRaw;
+          const shamtW = Math.max(1, Math.ceil(Math.log2(Math.max(2, bitWidth))));
+          const rhsW = inferExprWidth(rhsStr, ctx.netWidths, shamtW, ctx.params);
+          const rhsRaw = buildExprGate(rhsStr, ctx, rhsW, depth + 1);
+          const rhsCurW = ctx.netWidths.get(rhsRaw) ?? rhsW;
+          const shamtNet =
+            rhsCurW < shamtW
+              ? zeroExtendNet(rhsRaw, rhsCurW, shamtW, ctx)
+              : rhsCurW > shamtW
+                ? synthesizeSlice(rhsRaw, shamtW - 1, 0, ctx)
+                : rhsRaw;
+          const shiftMode: 'shl' | 'shr' | 'ashr' =
+            lvl.kind === 'SHL' ? 'shl' : isArith ? 'ashr' : 'shr';
+          const gid = uid('shf');
+          ctx.gates.push({
+            id: gid,
+            type: 'SHIFTER',
+            x: 0,
+            y: 0,
+            rotation: 0,
+            label: '',
+            props: { bitWidth, shiftMode },
+          });
+          addNetSink(ctx.netPinMap, lhsNet, { gateId: gid, pinId: 'in' });
+          addNetSink(ctx.netPinMap, shamtNet, { gateId: gid, pinId: 'shamt' });
+          const outNet = `__shf_${gid}`;
+          addNetDriver(ctx.netPinMap, outNet, { gateId: gid, pinId: 'out' });
+          ctx.netWidths.set(outNet, bitWidth);
+          if (isArith) ctx.signedNets.add(outNet);
+          return memo(outNet);
         }
         const lhsW = inferExprWidth(lhsStr, ctx.netWidths, bitWidth, ctx.params);
         const lhsNet = buildExprGate(lhsStr, ctx, lhsW, depth + 1);
@@ -2592,6 +2779,18 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
         }
         const leftRaw = buildExprGate(lhsStr, ctx, cmpW);
         const rightRaw = buildExprGate(rhsStr, ctx, cmpW);
+        const isSignedLit = (s: string) =>
+          /^-?\d+$/.test(stripOuterParens(s)) || /^\d+'s[bhdo]/i.test(stripOuterParens(s));
+        const leftSigned =
+          /^\$signed\s*\(/.test(stripOuterParens(lhsStr)) || ctx.signedNets.has(leftRaw);
+        const rightSigned =
+          /^\$signed\s*\(/.test(stripOuterParens(rhsStr)) || ctx.signedNets.has(rightRaw);
+        const isSigned =
+          lvl.kind !== 'EQ' &&
+          lvl.kind !== 'NEQ' &&
+          ((leftSigned && rightSigned) ||
+            (leftSigned && isSignedLit(rhsStr)) ||
+            (rightSigned && isSignedLit(lhsStr)));
         const leftNet = extendNet(leftRaw, ctx.netWidths.get(leftRaw) ?? cmpW, cmpW, ctx);
         const rightNet = extendNet(rightRaw, ctx.netWidths.get(rightRaw) ?? cmpW, cmpW, ctx);
         const cmpId = uid('g');
@@ -2602,7 +2801,7 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
           y: 0,
           rotation: 0,
           label: 'CMP',
-          props: { bitWidth: cmpW },
+          props: { bitWidth: cmpW, signed: isSigned || undefined },
         });
         addNetSink(ctx.netPinMap, leftNet, { gateId: cmpId, pinId: 'a' });
         addNetSink(ctx.netPinMap, rightNet, { gateId: cmpId, pinId: 'b' });
@@ -2636,54 +2835,35 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
       }
 
       if (lvl.kind === 'SUB') {
-        // Two's complement subtraction: a - b = a + (~b) + 1'b1
+        // Direct SUBTRACTOR gate (A - B)
         const leftRaw = buildExprGate(lhsStr, ctx, bitWidth);
-        const leftNet = zeroExtendNet(
-          leftRaw,
-          ctx.netWidths.get(leftRaw) ?? bitWidth,
-          bitWidth,
-          ctx,
-        );
+        const leftNet = extendNet(leftRaw, ctx.netWidths.get(leftRaw) ?? bitWidth, bitWidth, ctx);
         const rightRaw = buildExprGate(rhsStr, ctx, bitWidth);
-        const rightExt = zeroExtendNet(
+        const rightNet = extendNet(
           rightRaw,
           ctx.netWidths.get(rightRaw) ?? bitWidth,
           bitWidth,
           ctx,
         );
-        const notId = uid('g');
+        const gid = uid('sub');
         ctx.gates.push({
-          id: notId,
-          type: 'NOT',
+          id: gid,
+          type: 'SUBTRACTOR',
           x: 0,
           y: 0,
           rotation: 0,
           label: '',
-          props: { bitWidth },
-        });
-        addNetSink(ctx.netPinMap, rightExt, { gateId: notId, pinId: 'in0' });
-        const invRightNet = `__subinv_${notId}`;
-        addNetDriver(ctx.netPinMap, invRightNet, { gateId: notId, pinId: 'out' });
-        ctx.netWidths.set(invRightNet, bitWidth);
-
-        const oneNet = buildExprGate("1'b1", ctx, 1);
-        const gid = uid('g');
-        ctx.gates.push({
-          id: gid,
-          type: 'ADDER',
-          x: 0,
-          y: 0,
-          rotation: 0,
-          label: 'SUB',
-          props: { bitWidth, hasCarryIn: true },
+          props: { bitWidth, hasBorrowIn: false },
         });
         addNetSink(ctx.netPinMap, leftNet, { gateId: gid, pinId: 'a' });
-        addNetSink(ctx.netPinMap, invRightNet, { gateId: gid, pinId: 'b' });
-        addNetSink(ctx.netPinMap, oneNet, { gateId: gid, pinId: 'cin' });
+        addNetSink(ctx.netPinMap, rightNet, { gateId: gid, pinId: 'b' });
         const outNet = `__sub_${gid}`;
-        addNetDriver(ctx.netPinMap, outNet, { gateId: gid, pinId: 's' });
+        addNetDriver(ctx.netPinMap, outNet, { gateId: gid, pinId: 'd' });
         ctx.netWidths.set(outNet, bitWidth);
-        return outNet;
+        if (ctx.signedNets.has(leftRaw) && ctx.signedNets.has(rightRaw)) {
+          ctx.signedNets.add(outNet);
+        }
+        return memo(outNet);
       }
 
       if (lvl.kind === 'ADDER') {
@@ -2800,14 +2980,14 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
     const operandStr = redMatch[2].trim();
     const opW = inferExprWidth(operandStr, ctx.netWidths, 1, ctx.params);
     const opNet = buildExprGate(operandStr, ctx, opW);
-    const redGateMap: Record<string, GateType> = {
-      '&': 'AND',
-      '|': 'OR',
-      '^': 'XOR',
-      '~&': 'NAND',
-      '~|': 'NOR',
-      '~^': 'XNOR',
-      '^~': 'XNOR',
+    const reduceOpMap: Record<string, 'and' | 'or' | 'xor' | 'nand' | 'nor' | 'xnor'> = {
+      '&': 'and',
+      '|': 'or',
+      '^': 'xor',
+      '~&': 'nand',
+      '~|': 'nor',
+      '~^': 'xnor',
+      '^~': 'xnor',
     };
     const isNeg = op.startsWith('~') || op === '^~';
     if (opW <= 1) {
@@ -2828,21 +3008,17 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
       ctx.netWidths.set(outNet, 1);
       return memo(outNet);
     }
-    const clampedW = Math.min(8, opW);
-    const gid = uid('g');
+    const gid = uid('red');
     ctx.gates.push({
       id: gid,
-      type: redGateMap[op],
+      type: 'REDUCE',
       x: 0,
       y: 0,
       rotation: 0,
       label: '',
-      props: { bitWidth: 1, inputCount: clampedW },
+      props: { bitWidth: opW, reduceOp: reduceOpMap[op] },
     });
-    for (let i = 0; i < clampedW; i++) {
-      const bitNet = synthesizeSlice(opNet, i, i, ctx);
-      addNetSink(ctx.netPinMap, bitNet, { gateId: gid, pinId: `in${i}` });
-    }
+    addNetSink(ctx.netPinMap, opNet, { gateId: gid, pinId: 'in0' });
     const outNet = `__red_${gid}`;
     addNetDriver(ctx.netPinMap, outNet, { gateId: gid, pinId: 'out' });
     ctx.netWidths.set(outNet, 1);
@@ -2885,93 +3061,57 @@ function buildExprGate(exprRaw: string, ctx: SynthContext, bitWidth: number, dep
   return expr;
 }
 
-/** Zero-extend a narrower net to `targetW` bits using a shared CONST 0 + merge SPLITTER */
+/** Zero-extend a narrower net to `targetW` bits using a single BIT_EXT (zero) block */
 function zeroExtendNet(net: string, curW: number, targetW: number, ctx: SynthContext): string {
   if (curW >= targetW || curW <= 0) return net;
-  const padW = targetW - curW;
-  const zeroNet = getOrCreateConstNet(padW, '0', `${padW}'b0`, ctx);
+  const cacheKey = `__zext__:${net}:${curW}:${targetW}`;
+  const cached = ctx.exprCache.get(cacheKey);
+  if (cached) return cached;
 
-  const splId = uid('zext');
+  const extId = uid('zext');
   ctx.gates.push({
-    id: splId,
-    type: 'SPLITTER',
+    id: extId,
+    type: 'BIT_EXT',
     x: 0,
     y: 0,
     rotation: 0,
     label: 'ZEXT',
-    props: { splitMode: 'merge', splitWidths: [curW, padW], bitWidth: targetW },
+    props: { inBitWidth: curW, outBitWidth: targetW, extMode: 'zero' },
   });
-  addNetSink(ctx.netPinMap, net, { gateId: splId, pinId: 'b0' });
-  addNetSink(ctx.netPinMap, zeroNet, { gateId: splId, pinId: 'b1' });
-  const outNet = `__zext_${splId}`;
-  addNetDriver(ctx.netPinMap, outNet, { gateId: splId, pinId: 'bus' });
+  addNetSink(ctx.netPinMap, net, { gateId: extId, pinId: 'in' });
+  const outNet = `__zext_${extId}`;
+  addNetDriver(ctx.netPinMap, outNet, { gateId: extId, pinId: 'out' });
   ctx.netWidths.set(outNet, targetW);
+  ctx.exprCache.set(cacheKey, outNet);
   return outNet;
 }
 
-/** Sign-extend (for `signed` nets) or zero-extend a narrower net to `targetW` bits so upper bits never float as Z */
+/** Sign-extend (for `signed` nets) or zero-extend a narrower net to `targetW` bits via a single BIT_EXT block */
 function extendNet(net: string, curW: number, targetW: number, ctx: SynthContext): string {
   if (curW >= targetW || curW <= 0) return net;
   if (!ctx.signedNets.has(net)) {
     return zeroExtendNet(net, curW, targetW, ctx);
   }
-  const padW = targetW - curW;
-  const signBitNet = curW === 1 ? net : synthesizeSlice(net, curW - 1, curW - 1, ctx);
-  // Replicate MSB via merge SPLITTER(s) (chunked if padW is large so pin count stays tidy)
-  let extBitsNet = signBitNet;
-  let extW = 1;
-  while (extW < padW) {
-    const step = Math.min(8, Math.ceil(padW / extW));
-    const widths: number[] = [];
-    const srcs: string[] = [];
-    let acc = 0;
-    for (let k = 0; k < step && acc < padW; k++) {
-      const w = Math.min(extW, padW - acc);
-      if (w === extW) {
-        widths.push(extW);
-        srcs.push(extBitsNet);
-        acc += extW;
-      } else {
-        const tail = synthesizeSlice(extBitsNet, w - 1, 0, ctx);
-        widths.push(w);
-        srcs.push(tail);
-        acc += w;
-      }
-    }
-    const repId = uid('srep');
-    ctx.gates.push({
-      id: repId,
-      type: 'SPLITTER',
-      x: 0,
-      y: 0,
-      rotation: 0,
-      label: 'SEXT',
-      props: { splitMode: 'merge', splitWidths: widths, bitWidth: acc },
-    });
-    srcs.forEach((s, idx) => addNetSink(ctx.netPinMap, s, { gateId: repId, pinId: `b${idx}` }));
-    const nextNet = `__srep_${repId}`;
-    addNetDriver(ctx.netPinMap, nextNet, { gateId: repId, pinId: 'bus' });
-    ctx.netWidths.set(nextNet, acc);
-    extBitsNet = nextNet;
-    extW = acc;
-  }
+  const cacheKey = `__sext__:${net}:${curW}:${targetW}`;
+  const cached = ctx.exprCache.get(cacheKey);
+  if (cached) return cached;
 
-  const splId = uid('sext');
+  const extId = uid('sext');
   ctx.gates.push({
-    id: splId,
-    type: 'SPLITTER',
+    id: extId,
+    type: 'BIT_EXT',
     x: 0,
     y: 0,
     rotation: 0,
     label: 'SEXT',
-    props: { splitMode: 'merge', splitWidths: [curW, padW], bitWidth: targetW },
+    props: { inBitWidth: curW, outBitWidth: targetW, extMode: 'sign' },
   });
-  addNetSink(ctx.netPinMap, net, { gateId: splId, pinId: 'b0' });
-  addNetSink(ctx.netPinMap, extBitsNet, { gateId: splId, pinId: 'b1' });
-  const outNet = `__sext_${splId}`;
-  addNetDriver(ctx.netPinMap, outNet, { gateId: splId, pinId: 'bus' });
+  addNetSink(ctx.netPinMap, net, { gateId: extId, pinId: 'in' });
+  const outNet = `__sext_${extId}`;
+  addNetDriver(ctx.netPinMap, outNet, { gateId: extId, pinId: 'out' });
   ctx.netWidths.set(outNet, targetW);
   ctx.signedNets.add(outNet);
+  ctx.exprCache.set(cacheKey, outNet);
   return outNet;
 }
 
@@ -4159,7 +4299,13 @@ export function importVerilogFilesToCircuits(
         y: 0,
         rotation: 0,
         label: ff.target,
-        props: { bitWidth: bw, hasEnable: Boolean(ff.enExpr) },
+        props: {
+          bitWidth: bw,
+          hasEnable: Boolean(ff.enExpr),
+          resetActiveLow: ff.rstActiveLow || undefined,
+          syncReset: ff.syncReset || undefined,
+          resetValue: ff.resetVal,
+        },
       });
 
       // Output Q drives target net
@@ -4177,27 +4323,10 @@ export function importVerilogFilesToCircuits(
         addNetSink(netPinMap, enNet, { gateId: ffId, pinId: 'en' });
       }
 
-      // Optional Reset (invert via NOT if active-low negedge rst_n!)
+      // Optional Reset (wired directly with native active-low / sync-reset support!)
       if (ff.rstNet) {
         const rstPin = isMulti ? 'clr' : 'rst';
-        if (ff.rstActiveLow) {
-          const invId = uid('rstinv');
-          gates.push({
-            id: invId,
-            type: 'NOT',
-            x: 0,
-            y: 0,
-            rotation: 0,
-            label: '',
-            props: { bitWidth: 1 },
-          });
-          addNetSink(netPinMap, ff.rstNet, { gateId: invId, pinId: 'in0' });
-          const invNet = `__rst_hi_${invId}`;
-          addNetDriver(netPinMap, invNet, { gateId: invId, pinId: 'out' });
-          addNetSink(netPinMap, invNet, { gateId: ffId, pinId: rstPin });
-        } else {
-          addNetSink(netPinMap, ff.rstNet, { gateId: ffId, pinId: rstPin });
-        }
+        addNetSink(netPinMap, ff.rstNet, { gateId: ffId, pinId: rstPin });
       }
     }
 
@@ -4924,6 +5053,24 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
       const instBase = g.label || `${g.type.toLowerCase()}_${idx++}`;
       const inst = allocIdent(instBase, `u_${idx++}`);
 
+      const formatResetLit = (raw: string | undefined, width: number): string => {
+        const trimmed = raw?.trim();
+        if (!trimmed || trimmed === '0') return `${width}'d0`;
+        const lv = fromLiteral(trimmed, width);
+        return `${width}'b${toBinString(lv).toLowerCase()}`;
+      };
+      const buildClkSens = (
+        clk: string,
+        rst: string | null,
+        activeLow: boolean,
+        syncReset: boolean,
+      ): string => {
+        if (!rst || syncReset) return `posedge ${clk}`;
+        return `posedge ${clk} or ${activeLow ? 'negedge' : 'posedge'} ${rst}`;
+      };
+      const buildRstCond = (rst: string, activeLow: boolean): string =>
+        activeLow ? `!${rst}` : rst;
+
       switch (g.type) {
         case 'AND':
         case 'OR':
@@ -4971,6 +5118,22 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
           bodyLines.push(
             `  assign ${out} = ${getNet('en', "1'b0")} ? ${getNet('in0', `${bw}'d0`)} : ${bw}'b${'z'.repeat(bw)};`,
           );
+          break;
+        }
+        case 'REDUCE': {
+          const out = getOutNet('out');
+          if (!out) break;
+          const bw = g.props.bitWidth ?? 4;
+          const opMap: Record<string, string> = {
+            and: '&',
+            or: '|',
+            xor: '^',
+            nand: '~&',
+            nor: '~|',
+            xnor: '~^',
+          };
+          const op = opMap[g.props.reduceOp ?? 'or'] ?? '|';
+          bodyLines.push(`  assign ${out} = ${op}${getNet('in0', `${bw}'d0`)};`);
           break;
         }
         case 'CONST':
@@ -5035,6 +5198,56 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
           }
           break;
         }
+        case 'SUBTRACTOR': {
+          const dOut = getOutNet('d');
+          const bOut = getOutNet('bout');
+          if (!dOut && !bOut) break;
+          const bw = g.props.bitWidth ?? 4;
+          const a = getNet('a', `${bw}'d0`);
+          const b = getNet('b', `${bw}'d0`);
+          const rhs =
+            g.props.hasBorrowIn === true ? `${a} - ${b} - ${getNet('bin', "1'b0")}` : `${a} - ${b}`;
+          if (dOut && bOut) {
+            bodyLines.push(`  assign {${bOut}, ${dOut}} = ${rhs};`);
+          } else if (dOut) {
+            bodyLines.push(`  assign ${dOut} = ${rhs};`);
+          } else if (bOut) {
+            const unusedD = allocIdent(`${inst}_unused_d`, `unused_d_${idx++}`);
+            localDecls.push(`  wire ${widthRange(bw)}${unusedD};`);
+            bodyLines.push(`  assign {${bOut}, ${unusedD}} = ${rhs};`);
+          }
+          break;
+        }
+        case 'MULTIPLIER': {
+          const pOut = getOutNet('p');
+          if (!pOut) break;
+          const bw = g.props.bitWidth ?? 4;
+          const a = getNet('a', `${bw}'d0`);
+          const b = getNet('b', `${bw}'d0`);
+          if (g.props.signed) {
+            bodyLines.push(`  assign ${pOut} = $signed(${a}) * $signed(${b});`);
+          } else {
+            bodyLines.push(`  assign ${pOut} = ${a} * ${b};`);
+          }
+          break;
+        }
+        case 'SHIFTER': {
+          const out = getOutNet('out');
+          if (!out) break;
+          const bw = g.props.bitWidth ?? 4;
+          const shamtW = Math.max(1, Math.ceil(Math.log2(Math.max(2, bw))));
+          const src = getNet('in', `${bw}'d0`);
+          const shamt = getNet('shamt', `${shamtW}'d0`);
+          const mode = g.props.shiftMode ?? 'shl';
+          if (mode === 'ashr') {
+            bodyLines.push(`  assign ${out} = $signed(${src}) >>> ${shamt};`);
+          } else if (mode === 'shr') {
+            bodyLines.push(`  assign ${out} = ${src} >> ${shamt};`);
+          } else {
+            bodyLines.push(`  assign ${out} = ${src} << ${shamt};`);
+          }
+          break;
+        }
         case 'MUX': {
           const out = getOutNet('out');
           if (!out) break;
@@ -5086,16 +5299,46 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
           }
           break;
         }
+        case 'PRIORITY_ENCODER': {
+          const yOut = getOutNet('y');
+          const vOut = getOutNet('valid');
+          if (!yOut && !vOut) break;
+          const selBits = Math.max(2, Math.min(3, g.props.selectBits ?? 2));
+          const ins = 1 << selBits;
+          const yVar = allocIdent(`${inst}_y`, `penc_y_${idx++}`);
+          const vVar = allocIdent(`${inst}_v`, `penc_v_${idx++}`);
+          localDecls.push(`  reg ${widthRange(selBits)}${yVar};`);
+          localDecls.push(`  reg ${vVar};`);
+          bodyLines.push(`  always @(*) begin`);
+          for (let i = ins - 1; i >= 0; i--) {
+            const di = getNet(`d${i}`, "1'b0");
+            const prefix = i === ins - 1 ? 'if' : 'else if';
+            bodyLines.push(`    ${prefix} (${di}) begin`);
+            bodyLines.push(`      ${yVar} = ${selBits}'d${i};`);
+            bodyLines.push(`      ${vVar} = 1'b1;`);
+            bodyLines.push(`    end`);
+          }
+          bodyLines.push(`    else begin`);
+          bodyLines.push(`      ${yVar} = ${selBits}'d0;`);
+          bodyLines.push(`      ${vVar} = 1'b0;`);
+          bodyLines.push(`    end`);
+          bodyLines.push(`  end`);
+          if (yOut) bodyLines.push(`  assign ${yOut} = ${yVar};`);
+          if (vOut) bodyLines.push(`  assign ${vOut} = ${vVar};`);
+          break;
+        }
         case 'COMPARATOR': {
           const bw = g.props.bitWidth ?? 4;
           const a = getNet('a', `${bw}'d0`);
           const b = getNet('b', `${bw}'d0`);
+          const aCmp = g.props.signed ? `$signed(${a})` : a;
+          const bCmp = g.props.signed ? `$signed(${b})` : b;
           const lt = getOutNet('lt');
           const eq = getOutNet('eq');
           const gt = getOutNet('gt');
-          if (lt) bodyLines.push(`  assign ${lt} = (${a} < ${b});`);
+          if (lt) bodyLines.push(`  assign ${lt} = (${aCmp} < ${bCmp});`);
           if (eq) bodyLines.push(`  assign ${eq} = (${a} == ${b});`);
-          if (gt) bodyLines.push(`  assign ${gt} = (${a} > ${b});`);
+          if (gt) bodyLines.push(`  assign ${gt} = (${aCmp} > ${bCmp});`);
           break;
         }
         case 'SPLITTER': {
@@ -5129,6 +5372,29 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
               }
               const rhs = parts.length === 1 ? parts[0] : `{${parts.join(', ')}}`;
               bodyLines.push(`  assign ${busOut} = ${rhs};`);
+            }
+          }
+          break;
+        }
+        case 'BIT_EXT': {
+          const out = getOutNet('out');
+          if (!out) break;
+          const inW = Math.max(1, Math.min(64, g.props.inBitWidth ?? 4));
+          const outW = Math.max(1, Math.min(64, g.props.outBitWidth ?? 8));
+          const src = getNet('in', `${inW}'d0`);
+          if (outW === inW) {
+            bodyLines.push(`  assign ${out} = ${src};`);
+          } else if (outW < inW) {
+            bodyLines.push(
+              `  assign ${out} = ${outW === 1 ? `${src}[0]` : `${src}[${outW - 1}:0]`};`,
+            );
+          } else {
+            const padW = outW - inW;
+            if ((g.props.extMode ?? 'sign') === 'sign') {
+              const signBit = inW === 1 ? src : `${src}[${inW - 1}]`;
+              bodyLines.push(`  assign ${out} = {{${padW}{${signBit}}}, ${src}};`);
+            } else {
+              bodyLines.push(`  assign ${out} = {${padW}'d0, ${src}};`);
             }
           }
           break;
@@ -5178,15 +5444,18 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
           const d = getNet('d', `${bw}'d0`);
           const rstPin = g.type === 'REGISTER' ? 'clr' : 'rst';
           const rst = getConnectedNet(rstPin);
+          const rstLow = Boolean(g.props.resetActiveLow);
+          const syncRst = Boolean(g.props.syncReset);
+          const rstLit = formatResetLit(g.props.resetValue, bw);
           const en = g.props.hasEnable !== false ? getConnectedNet('en') : null;
           const regVar = allocIdent(`${inst}_q`, `q_reg_${idx++}`);
 
           localDecls.push(`  reg ${widthRange(bw)}${regVar};`);
-          bodyLines.push(`  initial ${regVar} = ${bw}'d0;`);
-          bodyLines.push(`  always @(posedge ${clk}${rst ? ` or posedge ${rst}` : ''}) begin`);
+          bodyLines.push(`  initial ${regVar} = ${rstLit};`);
+          bodyLines.push(`  always @(${buildClkSens(clk, rst, rstLow, syncRst)}) begin`);
           if (rst) {
-            bodyLines.push(`    if (${rst})`);
-            bodyLines.push(`      ${regVar} <= ${bw}'d0;`);
+            bodyLines.push(`    if (${buildRstCond(rst, rstLow)})`);
+            bodyLines.push(`      ${regVar} <= ${rstLit};`);
             if (en) {
               bodyLines.push(`    else if (${en})`);
               bodyLines.push(`      ${regVar} <= ${d};`);
@@ -5213,13 +5482,15 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
           const j = getNet('j', "1'b0");
           const k = getNet('k', "1'b0");
           const rst = getConnectedNet('rst');
+          const rstLow = Boolean(g.props.resetActiveLow);
+          const syncRst = Boolean(g.props.syncReset);
           const regVar = allocIdent(`${inst}_q`, `jk_reg_${idx++}`);
 
           localDecls.push(`  reg ${regVar};`);
           bodyLines.push(`  initial ${regVar} = 1'b0;`);
-          bodyLines.push(`  always @(posedge ${clk}${rst ? ` or posedge ${rst}` : ''}) begin`);
+          bodyLines.push(`  always @(${buildClkSens(clk, rst, rstLow, syncRst)}) begin`);
           if (rst) {
-            bodyLines.push(`    if (${rst})`);
+            bodyLines.push(`    if (${buildRstCond(rst, rstLow)})`);
             bodyLines.push(`      ${regVar} <= 1'b0;`);
             bodyLines.push(`    else if (${j} && !${k})`);
             bodyLines.push(`      ${regVar} <= 1'b1;`);
@@ -5247,13 +5518,15 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
           const clk = getNet('clk', "1'b0");
           const t = getNet('t', "1'b0");
           const rst = getConnectedNet('rst');
+          const rstLow = Boolean(g.props.resetActiveLow);
+          const syncRst = Boolean(g.props.syncReset);
           const regVar = allocIdent(`${inst}_q`, `t_reg_${idx++}`);
 
           localDecls.push(`  reg ${regVar};`);
           bodyLines.push(`  initial ${regVar} = 1'b0;`);
-          bodyLines.push(`  always @(posedge ${clk}${rst ? ` or posedge ${rst}` : ''}) begin`);
+          bodyLines.push(`  always @(${buildClkSens(clk, rst, rstLow, syncRst)}) begin`);
           if (rst) {
-            bodyLines.push(`    if (${rst})`);
+            bodyLines.push(`    if (${buildRstCond(rst, rstLow)})`);
             bodyLines.push(`      ${regVar} <= 1'b0;`);
             bodyLines.push(`    else if (${t})`);
             bodyLines.push(`      ${regVar} <= ~${regVar};`);
@@ -5275,14 +5548,17 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
           const clk = getNet('clk', "1'b0");
           const en = getConnectedNet('en');
           const clr = getConnectedNet('clr');
+          const rstLow = Boolean(g.props.resetActiveLow);
+          const syncRst = Boolean(g.props.syncReset);
+          const rstLit = formatResetLit(g.props.resetValue, bw);
           const regVar = allocIdent(`${inst}_cnt`, `cnt_reg_${idx++}`);
 
           localDecls.push(`  reg ${widthRange(bw)}${regVar};`);
-          bodyLines.push(`  initial ${regVar} = ${bw}'d0;`);
-          bodyLines.push(`  always @(posedge ${clk}${clr ? ` or posedge ${clr}` : ''}) begin`);
+          bodyLines.push(`  initial ${regVar} = ${rstLit};`);
+          bodyLines.push(`  always @(${buildClkSens(clk, clr, rstLow, syncRst)}) begin`);
           if (clr) {
-            bodyLines.push(`    if (${clr})`);
-            bodyLines.push(`      ${regVar} <= ${bw}'d0;`);
+            bodyLines.push(`    if (${buildRstCond(clr, rstLow)})`);
+            bodyLines.push(`      ${regVar} <= ${rstLit};`);
             if (en) {
               bodyLines.push(`    else if (${en})`);
               bodyLines.push(`      ${regVar} <= ${regVar} + ${bw}'d1;`);
@@ -5301,367 +5577,68 @@ export function exportVerilog(project: ProjectDocument, circuitId: string): stri
           if (ovfOut) bodyLines.push(`  assign ${ovfOut} = (${regVar} == ${bw}'d${maxVal});`);
           break;
         }
-        case 'D_LATCH': {
+        case 'SHIFT_REG': {
           const qOut = getOutNet('q');
-          const qnOut = getOutNet('qn');
-          if (!qOut && !qnOut) break;
-          const bw = g.props.bitWidth ?? 1;
-          const d = getNet('d', `${bw}'d0`);
-          const en = getNet('en', "1'b0");
-          const regVar = allocIdent(`${inst}_q`, `dlatch_${idx++}`);
-
-          localDecls.push(`  reg ${widthRange(bw)}${regVar};`);
-          bodyLines.push(`  initial ${regVar} = ${bw}'d0;`);
-          bodyLines.push(`  always @(*) begin`);
-          bodyLines.push(`    if (${en})`);
-          bodyLines.push(`      ${regVar} = ${d};`);
-          bodyLines.push(`  end`);
-          if (qOut) bodyLines.push(`  assign ${qOut} = ${regVar};`);
-          if (qnOut) bodyLines.push(`  assign ${qnOut} = ~${regVar};`);
-          break;
-        }
-        case 'SR_LATCH': {
-          const qOut = getOutNet('q');
-          const qnOut = getOutNet('qn');
-          if (!qOut && !qnOut) break;
-          const s = getNet('s', "1'b0");
-          const r = getNet('r', "1'b0");
-          const regVar = allocIdent(`${inst}_q`, `srlatch_${idx++}`);
-
-          localDecls.push(`  reg ${regVar};`);
-          bodyLines.push(`  initial ${regVar} = 1'b0;`);
-          bodyLines.push(`  always @(*) begin`);
-          bodyLines.push(`    if (${s} && !${r})`);
-          bodyLines.push(`      ${regVar} = 1'b1;`);
-          bodyLines.push(`    else if (!${s} && ${r})`);
-          bodyLines.push(`      ${regVar} = 1'b0;`);
-          bodyLines.push(`  end`);
-          if (qOut) bodyLines.push(`  assign ${qOut} = ${regVar};`);
-          if (qnOut) bodyLines.push(`  assign ${qnOut} = ~${regVar};`);
-          break;
-        }
-        case 'ROM': {
-          const dout = getOutNet('dout');
-          if (!dout) break;
-          const ab = Math.max(1, Math.min(8, g.props.addrBits ?? 4));
-          const db = Math.max(1, Math.min(16, g.props.dataBits ?? 4));
-          const size = 1 << ab;
-          const mask = (1 << db) - 1;
-          const mem = g.props.memoryData ?? [];
-          const addr = getNet('addr', `${ab}'d0`);
-          const oe = getConnectedNet('oe');
-          const romVar = allocIdent(`${inst}_data`, `rom_data_${idx++}`);
-
-          localDecls.push(`  reg ${widthRange(db)}${romVar};`);
-          bodyLines.push(`  always @(*) begin`);
-          bodyLines.push(`    case (${addr})`);
-          for (let a = 0; a < size; a++) {
-            const val = (mem[a] ?? 0) & mask;
-            if (val !== 0) {
-              bodyLines.push(`      ${ab}'d${a}: ${romVar} = ${db}'h${val.toString(16)};`);
-            }
-          }
-          bodyLines.push(`      default: ${romVar} = ${db}'h0;`);
-          bodyLines.push(`    endcase`);
-          bodyLines.push(`  end`);
-          if (oe) {
-            bodyLines.push(`  assign ${dout} = ${oe} ? ${romVar} : ${db}'b${'z'.repeat(db)};`);
-          } else {
-            bodyLines.push(`  assign ${dout} = ${romVar};`);
-          }
-          break;
-        }
-        case 'RAM': {
-          const dout = getOutNet('dout');
-          const we = getConnectedNet('we');
-          if (!dout && !we) break;
-          const ab = Math.max(1, Math.min(8, g.props.addrBits ?? 4));
-          const db = Math.max(1, Math.min(16, g.props.dataBits ?? 4));
-          const size = 1 << ab;
-          const mask = (1 << db) - 1;
-          const mem = g.props.memoryData ?? [];
-          const addr = getNet('addr', `${ab}'d0`);
-          const din = getNet('din', `${db}'d0`);
-          const clk = getNet('clk', "1'b0");
-          const oe = getConnectedNet('oe');
-          const ramVar = allocIdent(`${inst}_mem`, `ram_mem_${idx++}`);
-
-          localDecls.push(`  reg ${widthRange(db)}${ramVar} [0:${size - 1}];`);
-          const nonZeroEntries: [number, number][] = [];
-          for (let a = 0; a < size; a++) {
-            const val = (mem[a] ?? 0) & mask;
-            if (val !== 0) nonZeroEntries.push([a, val]);
-          }
-          if (nonZeroEntries.length > 0) {
-            bodyLines.push(`  initial begin`);
-            for (const [a, val] of nonZeroEntries) {
-              bodyLines.push(`    ${ramVar}[${a}] = ${db}'h${val.toString(16)};`);
-            }
-            bodyLines.push(`  end`);
-          }
-          if (we) {
-            bodyLines.push(`  always @(posedge ${clk}) begin`);
-            bodyLines.push(`    if (${we})`);
-            bodyLines.push(`      ${ramVar}[${addr}] <= ${din};`);
-            bodyLines.push(`  end`);
-          }
-          if (dout) {
-            if (oe) {
-              bodyLines.push(
-                `  assign ${dout} = ${oe} ? ${ramVar}[${addr}] : ${db}'b${'z'.repeat(db)};`,
-              );
-            } else {
-              bodyLines.push(`  assign ${dout} = ${ramVar}[${addr}];`);
-            }
-          }
-          break;
-        }
-        case 'DEMUX': {
-          const { channels, selectBits: selBits } = getMuxConfig(g.props);
-          const bw = g.props.bitWidth ?? 1;
-          const din = getNet('in', `${bw}'d0`);
-          const sel = getNet('sel', `${selBits}'d0`);
-          for (let i = 0; i < channels; i++) {
-            const out = getOutNet(`y${i}`);
-            if (!out) continue;
-            bodyLines.push(`  assign ${out} = (${sel} == ${selBits}'d${i}) ? ${din} : ${bw}'d0;`);
-          }
-          break;
-        }
-        case 'DECODER': {
-          const selBits = Math.max(1, Math.min(3, g.props.selectBits ?? 2));
-          const outs = 1 << selBits;
-          const sel = getNet('sel', `${selBits}'d0`);
-          const en = getConnectedNet('en');
-          for (let i = 0; i < outs; i++) {
-            const out = getOutNet(`y${i}`);
-            if (!out) continue;
-            const cond = en ? `${en} && (${sel} == ${selBits}'d${i})` : `(${sel} == ${selBits}'d${i})`;
-            bodyLines.push(`  assign ${out} = ${cond};`);
-          }
-          break;
-        }
-        case 'COMPARATOR': {
+          const soOut = getOutNet('sout');
+          if (!qOut && !soOut) break;
           const bw = g.props.bitWidth ?? 4;
-          const a = getNet('a', `${bw}'d0`);
-          const b = getNet('b', `${bw}'d0`);
-          const lt = getOutNet('lt');
-          const eq = getOutNet('eq');
-          const gt = getOutNet('gt');
-          if (lt) bodyLines.push(`  assign ${lt} = (${a} < ${b});`);
-          if (eq) bodyLines.push(`  assign ${eq} = (${a} == ${b});`);
-          if (gt) bodyLines.push(`  assign ${gt} = (${a} > ${b});`);
-          break;
-        }
-        case 'SPLITTER': {
-          const widths = g.props.splitWidths ?? [1, 1, 1, 1];
-          const total = widths.reduce((a, b) => a + b, 0);
-          const isSplit = (g.props.splitMode ?? 'split') === 'split';
-          if (isSplit) {
-            const bus = getNet('bus', `${total}'d0`);
-            let cursor = 0;
-            widths.forEach((w, i) => {
-              const out = getOutNet(`b${i}`);
-              if (out) {
-                const slice =
-                  w === total && cursor === 0
-                    ? bus
-                    : w === 1
-                      ? `${bus}[${cursor}]`
-                      : `${bus}[${cursor + w - 1}:${cursor}]`;
-                bodyLines.push(`  assign ${out} = ${slice};`);
-              }
-              cursor += w;
-            });
-          } else {
-            const busOut = getOutNet('bus');
-            if (busOut) {
-              // LogicFlow bits[0] is LSB -> b0 is LSB, b_{n-1} is MSB -> Verilog concat is MSB-first
-              const parts: string[] = [];
-              for (let i = widths.length - 1; i >= 0; i--) {
-                const w = widths[i];
-                parts.push(getNet(`b${i}`, `${w}'d0`));
-              }
-              const rhs = parts.length === 1 ? parts[0] : `{${parts.join(', ')}}`;
-              bodyLines.push(`  assign ${busOut} = ${rhs};`);
-            }
-          }
-          break;
-        }
-        case 'IFACE_BUNDLE': {
-          const fields = g.props.interfaceFields ?? [];
-          const total = getInterfaceTotalWidth(g.props);
-          const isPack = (g.props.bundleMode ?? 'pack') === 'pack';
-          if (isPack) {
-            const bundleOut = getOutNet('bundle');
-            if (bundleOut && fields.length > 0) {
-              const parts: string[] = [];
-              for (let i = fields.length - 1; i >= 0; i--) {
-                const w = Math.max(1, fields[i].bitWidth);
-                parts.push(getNet(`f_${i}`, `${w}'d0`));
-              }
-              const rhs = parts.length === 1 ? parts[0] : `{${parts.join(', ')}}`;
-              bodyLines.push(`  assign ${bundleOut} = ${rhs};`);
-            }
-          } else {
-            const bundleIn = getNet('bundle', `${total}'d0`);
-            let cursor = 0;
-            fields.forEach((f, i) => {
-              const w = Math.max(1, f.bitWidth);
-              const out = getOutNet(`f_${i}`);
-              if (out) {
-                const slice =
-                  w === total && cursor === 0
-                    ? bundleIn
-                    : w === 1
-                      ? `${bundleIn}[${cursor}]`
-                      : `${bundleIn}[${cursor + w - 1}:${cursor}]`;
-                bodyLines.push(`  assign ${out} = ${slice};`);
-              }
-              cursor += w;
-            });
-          }
-          break;
-        }
-        case 'D_FF':
-        case 'REGISTER': {
-          const qOut = getOutNet('q');
-          const qnOut = g.type === 'D_FF' ? getOutNet('qn') : null;
-          if (!qOut && !qnOut) break;
-          const bw = g.props.bitWidth ?? (g.type === 'REGISTER' ? 4 : 1);
+          const dir = g.props.shiftDir ?? 'right';
           const clk = getNet('clk', "1'b0");
-          const d = getNet('d', `${bw}'d0`);
-          const rstPin = g.type === 'REGISTER' ? 'clr' : 'rst';
-          const rst = getConnectedNet(rstPin);
-          const en = g.props.hasEnable !== false ? getConnectedNet('en') : null;
-          const regVar = allocIdent(`${inst}_q`, `q_reg_${idx++}`);
-
-          localDecls.push(`  reg ${widthRange(bw)}${regVar};`);
-          bodyLines.push(`  initial ${regVar} = ${bw}'d0;`);
-          bodyLines.push(
-            `  always @(posedge ${clk}${rst ? ` or posedge ${rst}` : ''}) begin`,
-          );
-          if (rst) {
-            bodyLines.push(`    if (${rst})`);
-            bodyLines.push(`      ${regVar} <= ${bw}'d0;`);
-            if (en) {
-              bodyLines.push(`    else if (${en})`);
-              bodyLines.push(`      ${regVar} <= ${d};`);
-            } else {
-              bodyLines.push(`    else`);
-              bodyLines.push(`      ${regVar} <= ${d};`);
-            }
-          } else if (en) {
-            bodyLines.push(`    if (${en})`);
-            bodyLines.push(`      ${regVar} <= ${d};`);
-          } else {
-            bodyLines.push(`    ${regVar} <= ${d};`);
-          }
-          bodyLines.push(`  end`);
-          if (qOut) bodyLines.push(`  assign ${qOut} = ${regVar};`);
-          if (qnOut) bodyLines.push(`  assign ${qnOut} = ~${regVar};`);
-          break;
-        }
-        case 'JK_FF': {
-          const qOut = getOutNet('q');
-          const qnOut = getOutNet('qn');
-          if (!qOut && !qnOut) break;
-          const clk = getNet('clk', "1'b0");
-          const j = getNet('j', "1'b0");
-          const k = getNet('k', "1'b0");
-          const rst = getConnectedNet('rst');
-          const regVar = allocIdent(`${inst}_q`, `jk_reg_${idx++}`);
-
-          localDecls.push(`  reg ${regVar};`);
-          bodyLines.push(`  initial ${regVar} = 1'b0;`);
-          bodyLines.push(
-            `  always @(posedge ${clk}${rst ? ` or posedge ${rst}` : ''}) begin`,
-          );
-          if (rst) {
-            bodyLines.push(`    if (${rst})`);
-            bodyLines.push(`      ${regVar} <= 1'b0;`);
-            bodyLines.push(`    else if (${j} && !${k})`);
-            bodyLines.push(`      ${regVar} <= 1'b1;`);
-            bodyLines.push(`    else if (!${j} && ${k})`);
-            bodyLines.push(`      ${regVar} <= 1'b0;`);
-            bodyLines.push(`    else if (${j} && ${k})`);
-            bodyLines.push(`      ${regVar} <= ~${regVar};`);
-          } else {
-            bodyLines.push(`    if (${j} && !${k})`);
-            bodyLines.push(`      ${regVar} <= 1'b1;`);
-            bodyLines.push(`    else if (!${j} && ${k})`);
-            bodyLines.push(`      ${regVar} <= 1'b0;`);
-            bodyLines.push(`    else if (${j} && ${k})`);
-            bodyLines.push(`      ${regVar} <= ~${regVar};`);
-          }
-          bodyLines.push(`  end`);
-          if (qOut) bodyLines.push(`  assign ${qOut} = ${regVar};`);
-          if (qnOut) bodyLines.push(`  assign ${qnOut} = ~${regVar};`);
-          break;
-        }
-        case 'T_FF': {
-          const qOut = getOutNet('q');
-          const qnOut = getOutNet('qn');
-          if (!qOut && !qnOut) break;
-          const clk = getNet('clk', "1'b0");
-          const t = getNet('t', "1'b0");
-          const rst = getConnectedNet('rst');
-          const regVar = allocIdent(`${inst}_q`, `t_reg_${idx++}`);
-
-          localDecls.push(`  reg ${regVar};`);
-          bodyLines.push(`  initial ${regVar} = 1'b0;`);
-          bodyLines.push(
-            `  always @(posedge ${clk}${rst ? ` or posedge ${rst}` : ''}) begin`,
-          );
-          if (rst) {
-            bodyLines.push(`    if (${rst})`);
-            bodyLines.push(`      ${regVar} <= 1'b0;`);
-            bodyLines.push(`    else if (${t})`);
-            bodyLines.push(`      ${regVar} <= ~${regVar};`);
-          } else {
-            bodyLines.push(`    if (${t})`);
-            bodyLines.push(`      ${regVar} <= ~${regVar};`);
-          }
-          bodyLines.push(`  end`);
-          if (qOut) bodyLines.push(`  assign ${qOut} = ${regVar};`);
-          if (qnOut) bodyLines.push(`  assign ${qnOut} = ~${regVar};`);
-          break;
-        }
-        case 'COUNTER': {
-          const qOut = getOutNet('q');
-          const ovfOut = getOutNet('ovf');
-          if (!qOut && !ovfOut) break;
-          const bw = g.props.bitWidth ?? 4;
-          const maxVal = (1 << bw) - 1;
-          const clk = getNet('clk', "1'b0");
+          const sin = getNet('sin', "1'b0");
           const en = getConnectedNet('en');
+          const load = getConnectedNet('load');
+          const d = getNet('d', `${bw}'d0`);
           const clr = getConnectedNet('clr');
-          const regVar = allocIdent(`${inst}_cnt`, `cnt_reg_${idx++}`);
+          const rstLow = Boolean(g.props.resetActiveLow);
+          const syncRst = Boolean(g.props.syncReset);
+          const rstLit = formatResetLit(g.props.resetValue, bw);
+          const regVar = allocIdent(`${inst}_sreg`, `sreg_${idx++}`);
+          const shiftExpr =
+            bw === 1
+              ? sin
+              : dir === 'left'
+                ? `{${regVar}[${bw - 2}:0], ${sin}}`
+                : `{${sin}, ${regVar}[${bw - 1}:1]}`;
 
           localDecls.push(`  reg ${widthRange(bw)}${regVar};`);
-          bodyLines.push(`  initial ${regVar} = ${bw}'d0;`);
-          bodyLines.push(
-            `  always @(posedge ${clk}${clr ? ` or posedge ${clr}` : ''}) begin`,
-          );
-          if (clr) {
-            bodyLines.push(`    if (${clr})`);
-            bodyLines.push(`      ${regVar} <= ${bw}'d0;`);
-            if (en) {
-              bodyLines.push(`    else if (${en})`);
-              bodyLines.push(`      ${regVar} <= ${regVar} + ${bw}'d1;`);
+          bodyLines.push(`  initial ${regVar} = ${rstLit};`);
+          bodyLines.push(`  always @(${buildClkSens(clk, clr, rstLow, syncRst)}) begin`);
+          const emitShiftStep = (indent: string) => {
+            if (load) {
+              bodyLines.push(`${indent}if (${load})`);
+              bodyLines.push(`${indent}  ${regVar} <= ${d};`);
+              bodyLines.push(`${indent}else`);
+              bodyLines.push(`${indent}  ${regVar} <= ${shiftExpr};`);
             } else {
-              bodyLines.push(`    else`);
-              bodyLines.push(`      ${regVar} <= ${regVar} + ${bw}'d1;`);
+              bodyLines.push(`${indent}${regVar} <= ${shiftExpr};`);
+            }
+          };
+          if (clr) {
+            bodyLines.push(`    if (${buildRstCond(clr, rstLow)})`);
+            bodyLines.push(`      ${regVar} <= ${rstLit};`);
+            if (en) {
+              bodyLines.push(`    else if (${en}) begin`);
+              emitShiftStep('      ');
+              bodyLines.push(`    end`);
+            } else {
+              bodyLines.push(`    else begin`);
+              emitShiftStep('      ');
+              bodyLines.push(`    end`);
             }
           } else if (en) {
-            bodyLines.push(`    if (${en})`);
-            bodyLines.push(`      ${regVar} <= ${regVar} + ${bw}'d1;`);
+            bodyLines.push(`    if (${en}) begin`);
+            emitShiftStep('      ');
+            bodyLines.push(`    end`);
           } else {
-            bodyLines.push(`    ${regVar} <= ${regVar} + ${bw}'d1;`);
+            emitShiftStep('    ');
           }
           bodyLines.push(`  end`);
           if (qOut) bodyLines.push(`  assign ${qOut} = ${regVar};`);
-          if (ovfOut) bodyLines.push(`  assign ${ovfOut} = (${regVar} == ${bw}'d${maxVal});`);
+          if (soOut) {
+            const soExpr =
+              bw === 1 ? regVar : dir === 'left' ? `${regVar}[${bw - 1}]` : `${regVar}[0]`;
+            bodyLines.push(`  assign ${soOut} = ${soExpr};`);
+          }
           break;
         }
         case 'D_LATCH': {

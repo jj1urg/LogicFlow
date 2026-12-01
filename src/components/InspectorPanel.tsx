@@ -348,19 +348,33 @@ const GateInspector: React.FC<{
     'XNOR',
     'BUF',
     'TRIBUF',
+    'REDUCE',
     'MUX',
     'DEMUX',
     'ADDER',
+    'SUBTRACTOR',
+    'MULTIPLIER',
+    'SHIFTER',
     'COMPARATOR',
     'D_LATCH',
     'D_FF',
     'REGISTER',
     'COUNTER',
+    'SHIFT_REG',
   ].includes(gate.type);
 
   const supportsInputCount = ['AND', 'OR', 'NAND', 'NOR', 'XOR', 'XNOR'].includes(gate.type);
   const supportsMuxChannels = gate.type === 'MUX' || gate.type === 'DEMUX';
-  const supportsSelectBits = gate.type === 'DECODER';
+  const supportsSelectBits = gate.type === 'DECODER' || gate.type === 'PRIORITY_ENCODER';
+  const supportsResetConfig = [
+    'D_FF',
+    'JK_FF',
+    'T_FF',
+    'REGISTER',
+    'COUNTER',
+    'SHIFT_REG',
+  ].includes(gate.type);
+  const supportsResetValue = ['D_FF', 'REGISTER', 'COUNTER', 'SHIFT_REG'].includes(gate.type);
 
   return (
     <>
@@ -520,12 +534,12 @@ const GateInspector: React.FC<{
 
         {supportsSelectBits && (
           <div className="field-row">
-            <label>選択ビット数</label>
+            <label>{gate.type === 'PRIORITY_ENCODER' ? '出力ビット数' : '選択ビット数'}</label>
             <select
-              value={p.selectBits ?? 1}
+              value={p.selectBits ?? 2}
               onChange={(e) => onUpdate({}, { selectBits: Number(e.target.value) })}
             >
-              <option value={1}>1 bit (2 ch)</option>
+              {gate.type === 'DECODER' && <option value={1}>1 bit (2 ch)</option>}
               <option value={2}>2 bit (4 ch)</option>
               <option value={3}>3 bit (8 ch)</option>
             </select>
@@ -584,6 +598,141 @@ const GateInspector: React.FC<{
           </div>
         )}
 
+        {gate.type === 'SUBTRACTOR' && (
+          <div className="field-row">
+            <label>ボロー入力 (Bin)</label>
+            <select
+              value={p.hasBorrowIn === true ? 'on' : 'off'}
+              onChange={(e) => onUpdate({}, { hasBorrowIn: e.target.value === 'on' })}
+            >
+              <option value="off">なし (A - B)</option>
+              <option value="on">あり (A - B - Bin)</option>
+            </select>
+          </div>
+        )}
+
+        {(gate.type === 'COMPARATOR' || gate.type === 'MULTIPLIER') && (
+          <div className="field-row">
+            <label>符号解釈</label>
+            <select
+              value={p.signed ? 'signed' : 'unsigned'}
+              onChange={(e) => onUpdate({}, { signed: e.target.value === 'signed' })}
+            >
+              <option value="unsigned">符号なし (Unsigned)</option>
+              <option value="signed">符号あり 2の補数 (Signed)</option>
+            </select>
+          </div>
+        )}
+
+        {gate.type === 'MULTIPLIER' && (
+          <div className="field-row">
+            <label>出力ビット幅 (P)</label>
+            <input
+              type="number"
+              min={1}
+              max={64}
+              value={p.outBitWidth ?? Math.min(64, (p.bitWidth ?? 4) * 2)}
+              onChange={(e) =>
+                onUpdate(
+                  {},
+                  { outBitWidth: Math.max(1, Math.min(64, Number(e.target.value) || 8)) },
+                )
+              }
+            />
+          </div>
+        )}
+
+        {gate.type === 'SHIFTER' && (
+          <div className="field-row">
+            <label>シフト種別</label>
+            <select
+              value={p.shiftMode ?? 'shl'}
+              onChange={(e) =>
+                onUpdate({}, { shiftMode: e.target.value as GateProps['shiftMode'] })
+              }
+            >
+              <option value="shl">論理左シフト (&lt;&lt;)</option>
+              <option value="shr">論理右シフト (&gt;&gt;)</option>
+              <option value="ashr">算術右シフト (&gt;&gt;&gt;)</option>
+            </select>
+          </div>
+        )}
+
+        {gate.type === 'REDUCE' && (
+          <div className="field-row">
+            <label>リダクション演算</label>
+            <select
+              value={p.reduceOp ?? 'or'}
+              onChange={(e) => onUpdate({}, { reduceOp: e.target.value as GateProps['reduceOp'] })}
+            >
+              <option value="or">OR リダクション (|A: 非ゼロ判定)</option>
+              <option value="and">AND リダクション (&amp;A: 全1判定)</option>
+              <option value="xor">XOR リダクション (^A: パリティ)</option>
+              <option value="nor">NOR リダクション (~|A: ゼロ判定)</option>
+              <option value="nand">NAND リダクション (~&amp;A)</option>
+              <option value="xnor">XNOR リダクション (~^A)</option>
+            </select>
+          </div>
+        )}
+
+        {gate.type === 'BIT_EXT' && (
+          <>
+            <div className="field-row">
+              <label>拡張モード</label>
+              <select
+                value={p.extMode ?? 'sign'}
+                onChange={(e) => onUpdate({}, { extMode: e.target.value as GateProps['extMode'] })}
+              >
+                <option value="sign">符号拡張 (SEXT)</option>
+                <option value="zero">ゼロ拡張 (ZEXT)</option>
+              </select>
+            </div>
+            <div className="field-row">
+              <label>入力ビット幅</label>
+              <input
+                type="number"
+                min={1}
+                max={64}
+                value={p.inBitWidth ?? 4}
+                onChange={(e) =>
+                  onUpdate(
+                    {},
+                    { inBitWidth: Math.max(1, Math.min(64, Number(e.target.value) || 4)) },
+                  )
+                }
+              />
+            </div>
+            <div className="field-row">
+              <label>出力ビット幅</label>
+              <input
+                type="number"
+                min={1}
+                max={64}
+                value={p.outBitWidth ?? 8}
+                onChange={(e) =>
+                  onUpdate(
+                    {},
+                    { outBitWidth: Math.max(1, Math.min(64, Number(e.target.value) || 8)) },
+                  )
+                }
+              />
+            </div>
+          </>
+        )}
+
+        {gate.type === 'SHIFT_REG' && (
+          <div className="field-row">
+            <label>シフト方向</label>
+            <select
+              value={p.shiftDir ?? 'right'}
+              onChange={(e) => onUpdate({}, { shiftDir: e.target.value as GateProps['shiftDir'] })}
+            >
+              <option value="right">右シフト (MSB→LSB)</option>
+              <option value="left">左シフト (LSB→MSB)</option>
+            </select>
+          </div>
+        )}
+
         {(gate.type === 'D_FF' || gate.type === 'REGISTER') && (
           <div className="field-row">
             <label>イネーブル入力 (EN)</label>
@@ -594,6 +743,42 @@ const GateInspector: React.FC<{
               <option value="on">あり (EN 有効時のみ更新)</option>
               <option value="off">なし (常にクロックで更新)</option>
             </select>
+          </div>
+        )}
+
+        {supportsResetConfig && (
+          <>
+            <div className="field-row">
+              <label>リセット極性</label>
+              <select
+                value={p.resetActiveLow ? 'low' : 'high'}
+                onChange={(e) => onUpdate({}, { resetActiveLow: e.target.value === 'low' })}
+              >
+                <option value="high">アクティブハイ (RST/CLR = 1)</option>
+                <option value="low">アクティブロー (RST_n / CLR_n = 0)</option>
+              </select>
+            </div>
+            <div className="field-row">
+              <label>リセット方式</label>
+              <select
+                value={p.syncReset ? 'sync' : 'async'}
+                onChange={(e) => onUpdate({}, { syncReset: e.target.value === 'sync' })}
+              >
+                <option value="async">非同期リセット (即時)</option>
+                <option value="sync">同期リセット (CLK 立ち上がり)</option>
+              </select>
+            </div>
+          </>
+        )}
+
+        {supportsResetValue && (
+          <div className="field-row">
+            <label>リセット初期値</label>
+            <input
+              value={p.resetValue ?? '0'}
+              onChange={(e) => onUpdate({}, { resetValue: e.target.value })}
+              placeholder="0, 1, 0xF"
+            />
           </div>
         )}
 

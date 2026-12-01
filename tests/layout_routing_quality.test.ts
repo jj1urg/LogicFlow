@@ -92,15 +92,20 @@ describe('HDL Auto-Layout & Wire Routing Quality (cic_decimator.sv)', () => {
     expect(maxGateX - minGateX).toBeLessThan(9000);
     expect(maxGateY - minGateY).toBeLessThan(1600);
 
-    // Sign-extension MSB splitter on 16-bit input_data must compact unused lower 15 bits into [15, 1]
-    const inputSplitters = top.gates.filter(
+    // Sign-extension on 16-bit signed input_data synthesizes directly into a single BIT_EXT(sign) block
+    const signExtBlocks = top.gates.filter(
       (g) =>
-        g.type === 'SPLITTER' &&
-        (g.props.splitMode ?? 'split') === 'split' &&
-        g.label === 'input_data',
+        g.type === 'BIT_EXT' &&
+        (g.props.extMode ?? 'sign') === 'sign' &&
+        g.props.inBitWidth === 16 &&
+        g.props.outBitWidth === 44,
     );
-    expect(inputSplitters.length).toBe(1);
-    expect(inputSplitters[0].props.splitWidths).toEqual([15, 1]);
+    expect(signExtBlocks.length).toBe(1);
+    // Comb stages synthesize into dedicated SUBTRACTOR blocks, and active-low reset_n uses native resetActiveLow
+    expect(top.gates.filter((g) => g.type === 'SUBTRACTOR').length).toBeGreaterThanOrEqual(4);
+    expect(top.gates.some((g) => g.type === 'REGISTER' && g.props.resetActiveLow === true)).toBe(
+      true,
+    );
   });
 
   it('compacts contiguous unused bit outputs on split-mode SPLITTERs for sparse bit extractions', () => {

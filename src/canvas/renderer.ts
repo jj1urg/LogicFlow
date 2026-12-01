@@ -985,9 +985,15 @@ function drawGate(
 
 function isBoxLikeGate(t: GateInstance['type']): boolean {
   return (
+    t === 'BIT_EXT' ||
+    t === 'REDUCE' ||
+    t === 'PRIORITY_ENCODER' ||
     t === 'HALF_ADDER' ||
     t === 'FULL_ADDER' ||
     t === 'ADDER' ||
+    t === 'SUBTRACTOR' ||
+    t === 'MULTIPLIER' ||
+    t === 'SHIFTER' ||
     t === 'COMPARATOR' ||
     t === 'DECODER' ||
     t === 'SR_LATCH' ||
@@ -997,6 +1003,7 @@ function isBoxLikeGate(t: GateInstance['type']): boolean {
     t === 'T_FF' ||
     t === 'REGISTER' ||
     t === 'COUNTER' ||
+    t === 'SHIFT_REG' ||
     t === 'RAM' ||
     t === 'ROM' ||
     t === 'SUBCIRCUIT' ||
@@ -1725,12 +1732,17 @@ function drawIcBlockGate(
   const accent =
     gate.type === 'RAM' || gate.type === 'ROM'
       ? '#f59e0b'
-      : gate.type.includes('FF') ||
-          gate.type.includes('LATCH') ||
-          gate.type === 'REGISTER' ||
-          gate.type === 'COUNTER'
-        ? '#06b6d4'
-        : '#818cf8';
+      : gate.type === 'BIT_EXT'
+        ? '#10b981'
+        : gate.type === 'REDUCE'
+          ? '#a78bfa'
+          : gate.type.includes('FF') ||
+              gate.type.includes('LATCH') ||
+              gate.type === 'REGISTER' ||
+              gate.type === 'COUNTER' ||
+              gate.type === 'SHIFT_REG'
+            ? '#06b6d4'
+            : '#818cf8';
   ctx.fillStyle = accent;
   ctx.fillRect(-hw + 8, -hh, (hw - 8) * 2, 3);
 
@@ -1738,11 +1750,27 @@ function drawIcBlockGate(
   ctx.font = '700 11px ui-monospace, monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+  const reduceSym: Record<string, string> = {
+    and: '&',
+    or: '|',
+    xor: '^',
+    nand: '~&',
+    nor: '~|',
+    xnor: '~^',
+  };
+  const shiftSym =
+    gate.props.shiftMode === 'ashr' ? '>>>' : gate.props.shiftMode === 'shr' ? '>>' : '<<';
   const titleMap: Partial<Record<GateInstance['type'], string>> = {
+    BIT_EXT: gate.props.extMode === 'zero' ? 'ZEXT' : 'SEXT',
+    REDUCE: `RED ${reduceSym[gate.props.reduceOp ?? 'or'] ?? '|'}`,
+    PRIORITY_ENCODER: 'PENC',
     HALF_ADDER: 'HA (+)',
     FULL_ADDER: 'FA (+)',
     ADDER: `ADD ${gate.props.bitWidth ?? 4}b`,
-    COMPARATOR: `CMP ${gate.props.bitWidth ?? 4}b`,
+    SUBTRACTOR: `SUB ${gate.props.bitWidth ?? 4}b`,
+    MULTIPLIER: `MUL${gate.props.signed ? '±' : ''} ${gate.props.bitWidth ?? 4}b`,
+    SHIFTER: `${shiftSym} ${gate.props.bitWidth ?? 4}b`,
+    COMPARATOR: `CMP${gate.props.signed ? '±' : ''} ${gate.props.bitWidth ?? 4}b`,
     DECODER: 'DEC',
     SR_LATCH: 'SR',
     D_LATCH: 'D-LAT',
@@ -1751,10 +1779,22 @@ function drawIcBlockGate(
     T_FF: 'T-FF',
     REGISTER: `REG ${gate.props.bitWidth ?? 4}b`,
     COUNTER: `CNT ${gate.props.bitWidth ?? 4}b`,
+    SHIFT_REG: `SREG${gate.props.shiftDir === 'left' ? '←' : '→'} ${gate.props.bitWidth ?? 4}b`,
     RAM: `RAM ${1 << (gate.props.addrBits ?? 4)}×${gate.props.dataBits ?? 4}`,
     ROM: `ROM ${1 << (gate.props.addrBits ?? 4)}×${gate.props.dataBits ?? 4}`,
   };
   ctx.fillText(titleMap[gate.type] ?? gate.type, 0, -6);
+
+  if (gate.type === 'BIT_EXT') {
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '600 9.5px ui-monospace, monospace';
+    ctx.fillText(`${gate.props.inBitWidth ?? 4}→${gate.props.outBitWidth ?? 8}b`, 0, 10);
+  } else if (gate.type === 'MULTIPLIER') {
+    const outW = gate.props.outBitWidth ?? Math.min(64, (gate.props.bitWidth ?? 4) * 2);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '600 9.5px ui-monospace, monospace';
+    ctx.fillText(`→ ${outW}b`, 0, 10);
+  }
 
   // Show live stored value for sequential components
   const stored = snapshot?.gateInternalValues[gate.id];
