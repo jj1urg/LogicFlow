@@ -6,6 +6,20 @@
 
 ---
 
+## 2026-12-02 — v0.24-r4.0 回転コンポーネントの文字向き自動補正 ＆ ライブ内部ポップアップ初回入力ズレ修正
+
+### 実施内容
+
+- **論理コンポーネント回転時の文字向き自動補正を導入** (`src/canvas/renderer.ts`):
+  - `getTextCounterRotationDeg` / `withUprightText` による文字の正立補正を導入し、コンポーネントを 90° / 180° / 270° に回転させても、ゲート名・値・ラベルが逆さまにならず正しく読めるようにしました。
+  - 基本ゲート（`AND`/`NAND`/`OR`/`NOR`/`XOR`/`XNOR`/`TRIBUF` の `Z`）・`MUX`/`DEMUX`・`SPLITTER`・`LED`・`CONST`・多ビット `TOGGLE`・各種 IC ブロック（`D-FF`/`ADDER`/`REGISTER`/`COUNTER`/`RAM`/`ROM` 等のタイトル・ライブ保持値）・`SUBCIRCUIT` 本体は全角度（0°/90°/180°/270°）で常に水平正立表示とし、`MODULE_IN`/`MODULE_OUT`・`NUM_DISPLAY`・`SEVEN_SEG`・`IFACE_BUNDLE` / `SUBCIRCUIT` ヘッダ等の横長コンポーネントも 180° 回転時に逆さまにならないよう自動反転補正しました（回転されたサブ回路内部の入れ子コンポーネントにも累積回転角を引き継ぎます）。
+  - IC / サブ回路の内側ピン名（`D`, `CLK`, `Q`, `~{RST}` 等）を `getPinWorldSide` を用いたワールド空間描画へ移し、全回転角度で常に水平・正立かつ辺の内側へ自然に収まるようにしました。
+- **ライブ内部拡大ポップアップの初回入力イベント時に回路が左上へズレる不具合を修正** (`src/components/LiveSubcircuitPopup.tsx`):
+  - ポップアップ出現時の CSS スケールアニメーション（`scale(0.84) → scale(1)`）中に `getBoundingClientRect()` の縮小後サイズで初回フィットおよび Canvas 内部解像度を計算していたため、アニメーション完了後の初回操作で実寸サイズへ切り替わり回路が左上に寄る現象が発生していました。
+  - フィット計算・Canvas 解像度・中央ズーム基準に CSS `transform` の影響を受けないレイアウト実寸（`clientWidth` / `clientHeight`）を使用するよう修正し、ポインタ座標変換もアニメーション中を含め常に正確に対応付けました。
+- **ユニットテスト追加** (`tests/catalog_routing_hittest.test.ts`):
+  - `getTextCounterRotationDeg` の全角度（0°/90°/180°/270°/負角）・両モード（`upright` / `no-upside-down`）検証テストを追加しました。
+
 ## 2026-12-01 — v0.24-r3.0 分離実行モード中の編集ロック操作で誤った完了トーストが出る不具合を修正
 
 ### 実施内容

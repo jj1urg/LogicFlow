@@ -3,6 +3,7 @@ import {
   getGatePins,
   getGateSize,
   getPinWorldPos,
+  getPinWorldSide,
   getSevenSegConfig,
   GRID_SIZE,
 } from '../core/catalog';
@@ -64,6 +65,8 @@ export interface RenderContextState {
   runtimeInputs?: Record<string, RuntimeInputOverride>;
   ghostGate?: GateInstance | null;
   replaceTarget?: { gateId: string; newLabel: string } | null;
+  /** Accumulated parent rotation (deg) when rendering nested gates inside a rotated SUBCIRCUIT */
+  parentRotationDeg?: number;
 }
 
 const NEUTRAL_WIRE = '#7c8ca3';
@@ -176,6 +179,43 @@ function roundRect(
   ctx.lineTo(x, y + r);
   ctx.quadraticCurveTo(x, y, x + r, y);
   ctx.closePath();
+}
+
+/**
+ * Compute the local counter-rotation angle (in degrees) needed to keep text readable
+ * inside a component rotated by `rotationDeg` (0 / 90 / 180 / 270).
+ * - `'upright'`: always keeps text horizontal & right-side up (0° on screen) for all rotations.
+ * - `'no-upside-down'`: keeps text aligned with an elongated component's long axis at 90°/270°,
+ *   while flipping by 180° when the component is upside down (180°) so text is never inverted.
+ */
+export function getTextCounterRotationDeg(
+  rotationDeg: number,
+  mode: 'upright' | 'no-upside-down' = 'upright',
+): number {
+  const norm = ((rotationDeg % 360) + 360) % 360;
+  if (mode === 'no-upside-down') {
+    return norm === 180 ? 180 : 0;
+  }
+  return norm === 0 ? 0 : -norm;
+}
+
+/** Draw text/glyphs centered at local `(x, y)` with upright rotation compensation. */
+function withUprightText(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  rotationDeg: number,
+  drawFn: () => void,
+  mode: 'upright' | 'no-upside-down' = 'upright',
+) {
+  const counterDeg = getTextCounterRotationDeg(rotationDeg, mode);
+  ctx.save();
+  ctx.translate(x, y);
+  if (counterDeg !== 0) {
+    ctx.rotate((counterDeg * Math.PI) / 180);
+  }
+  drawFn();
+  ctx.restore();
 }
 
 /**
@@ -789,6 +829,7 @@ function drawGate(
   const isSelected = !isNested && state.selectedGateIds.has(gate.id);
   const isHovered = !isNested && state.hoveredGateId === gate.id;
   const pins = getGatePins(gate, project);
+  const effectiveRotation = (((gate.rotation + (state.parentRotationDeg ?? 0)) % 360) + 360) % 360;
 
   ctx.save();
   ctx.translate(gate.x, gate.y);
@@ -820,7 +861,7 @@ function drawGate(
   switch (gate.type) {
     case 'AND':
     case 'NAND':
-      drawAndShape(ctx, hw, hh, gate.type === 'NAND', isSelected);
+      drawAndShape(ctx, hw, hh, gate.type === 'NAND', isSelected, effectiveRotation);
       break;
     case 'OR':
     case 'NOR':
@@ -833,16 +874,25 @@ function drawGate(
         gate.type === 'NOR' || gate.type === 'XNOR',
         gate.type === 'XOR' || gate.type === 'XNOR',
         isSelected,
+        effectiveRotation,
       );
       break;
     case 'NOT':
     case 'BUF':
     case 'TRIBUF':
-      drawTriangleGate(ctx, hw, hh, gate.type === 'NOT', gate.type === 'TRIBUF', isSelected);
+      drawTriangleGate(
+        ctx,
+        hw,
+        hh,
+        gate.type === 'NOT',
+        gate.type === 'TRIBUF',
+        isSelected,
+        effectiveRotation,
+      );
       break;
     case 'MUX':
     case 'DEMUX':
-      drawMuxShape(ctx, hw, hh, gate.type, isSelected);
+      drawMuxShape(ctx, hw, hh, gate.type, isSelected, effectiveRotation);
       break;
     case 'TOGGLE':
       drawToggleGate(
@@ -854,6 +904,7 @@ function drawGate(
         outXCause,
         showSignals,
         state.runtimeInputs?.[gate.id],
+        effectiveRotation,
       );
       break;
     case 'BUTTON':
@@ -888,6 +939,7 @@ function drawGate(
         gate,
         snapshot?.pinDrivenValues?.[outPinKey] ?? outVal,
         showSignals,
+        effectiveRotation,
       );
       break;
     case 'LED':
@@ -897,66 +949,104 @@ function drawGate(
         hh,
         outVal ? fitValueWidth(outVal, Math.max(1, gate.props.bitWidth ?? 1)) : outVal,
         showSignals,
+        effectiveRotation,
       );
       break;
     case 'SEVEN_SEG':
-      drawSevenSegGate(ctx, hw, hh, gate, snapshot?.pinValues[`${gate.id}:in`], showSignals);
+      drawSevenSegGate(
+        ctx,
+        hw,
+        hh,
+        gate,
+        snapshot?.pinValues[`${gate.id}:in`],
+        showSignals,
+        effectiveRotation,
+      );
       break;
     case 'NUM_DISPLAY':
-      drawNumDisplayGate(ctx, hw, hh, gate, snapshot?.pinValues[`${gate.id}:in`], showSignals);
+      drawNumDisplayGate(
+        ctx,
+        hw,
+        hh,
+        gate,
+        snapshot?.pinValues[`${gate.id}:in`],
+        showSignals,
+        effectiveRotation,
+      );
       break;
     case 'MODULE_IN':
     case 'MODULE_OUT':
-      drawModulePortGate(ctx, hw, hh, gate, sig.color, showSignals, state.runtimeInputs?.[gate.id]);
+      drawModulePortGate(
+        ctx,
+        hw,
+        hh,
+        gate,
+        sig.color,
+        showSignals,
+        state.runtimeInputs?.[gate.id],
+        effectiveRotation,
+      );
       break;
     case 'TUNNEL':
-      drawTunnelGate(ctx, hw, hh, gate, snapshot?.pinValues[`${gate.id}:io`], showSignals);
+      drawTunnelGate(
+        ctx,
+        hw,
+        hh,
+        gate,
+        snapshot?.pinValues[`${gate.id}:io`],
+        showSignals,
+        effectiveRotation,
+      );
       break;
     case 'SPLITTER':
-      drawSplitterGate(ctx, hw, hh, gate);
+      drawSplitterGate(ctx, hw, hh, gate, effectiveRotation);
       break;
     case 'IFACE_BUNDLE':
-      drawInterfaceGate(ctx, hw, hh, gate);
+      drawInterfaceGate(ctx, hw, hh, gate, effectiveRotation);
       break;
     case 'SUBCIRCUIT':
-      drawSubcircuitGate(ctx, hw, hh, gate, project, snapshot, state, depth);
+      drawSubcircuitGate(ctx, hw, hh, gate, project, snapshot, state, depth, effectiveRotation);
       break;
     default:
-      drawIcBlockGate(ctx, hw, hh, gate, snapshot, showSignals);
+      drawIcBlockGate(ctx, hw, hh, gate, snapshot, showSignals, effectiveRotation);
       break;
   }
 
-  // Draw internal pin labels for box/IC gates when zoomed comfortably
+  ctx.restore();
+
+  // Draw internal pin labels in world space so they stay upright and readable at all rotations (0/90/180/270°)
   if (!isNested && project.settings.showPinNames && isBoxLikeGate(gate.type)) {
+    ctx.save();
     ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.fillStyle = '#94a3b8';
     for (const pin of pins) {
+      const pos = getPinWorldPos(gate, pin);
+      const wSide = getPinWorldSide(pin.side, gate.rotation);
+      const hasBar = hasOverbarMarkup(pin.name);
       if (gate.type === 'SUBCIRCUIT' && (gate.props.displayMode ?? 'live') !== 'box') {
         // Draw subtle pill tag near edge so it stays legible over internal view
         ctx.save();
-        const tx = pin.side === 'left' ? pin.x + 6 : pin.side === 'right' ? pin.x - 6 : pin.x;
-        const ty = pin.side === 'top' ? pin.y + 11 : pin.side === 'bottom' ? pin.y - 10 : pin.y;
-        const hasBar = hasOverbarMarkup(pin.name);
-        ctx.textAlign = pin.side === 'left' ? 'left' : pin.side === 'right' ? 'right' : 'center';
+        const tx = wSide === 'left' ? pos.x + 6 : wSide === 'right' ? pos.x - 6 : pos.x;
+        const ty = wSide === 'top' ? pos.y + 11 : wSide === 'bottom' ? pos.y - 10 : pos.y;
+        ctx.textAlign = wSide === 'left' ? 'left' : wSide === 'right' ? 'right' : 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
         const w = measureOverbarText(ctx, pin.name) + 6;
-        const rx = pin.side === 'left' ? tx - 2 : pin.side === 'right' ? tx - w + 2 : tx - w / 2;
+        const rx = wSide === 'left' ? tx - 2 : wSide === 'right' ? tx - w + 2 : tx - w / 2;
         ctx.fillRect(rx, hasBar ? ty - 7.5 : ty - 6, w, hasBar ? 14 : 12);
         ctx.fillStyle = '#cbd5e1';
         drawOverbarText(ctx, pin.name, tx, ty);
         ctx.restore();
       } else {
-        const tx = pin.side === 'left' ? pin.x + 7 : pin.side === 'right' ? pin.x - 7 : pin.x;
-        const ty = pin.side === 'top' ? pin.y + 10 : pin.side === 'bottom' ? pin.y - 9 : pin.y;
-        ctx.textAlign = pin.side === 'left' ? 'left' : pin.side === 'right' ? 'right' : 'center';
+        const tx = wSide === 'left' ? pos.x + 7 : wSide === 'right' ? pos.x - 7 : pos.x;
+        const ty = wSide === 'top' ? pos.y + 10 : wSide === 'bottom' ? pos.y - 9 : pos.y;
+        ctx.textAlign = wSide === 'left' ? 'left' : wSide === 'right' ? 'right' : 'center';
         ctx.textBaseline = 'middle';
         drawOverbarText(ctx, pin.name, tx, ty);
       }
     }
+    ctx.restore();
   }
-
-  ctx.restore();
 
   // Draw pins in world space (unrotated circles so crisp & color-coded by 4-state signal!)
   for (const pin of pins) {
@@ -1037,6 +1127,7 @@ function drawAndShape(
   hh: number,
   inverted: boolean,
   selected: boolean,
+  rotation: number,
 ) {
   const rightX = inverted ? hw - 8 : hw - 2;
   ctx.beginPath();
@@ -1058,11 +1149,13 @@ function drawAndShape(
     ctx.fill();
     ctx.stroke();
   }
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '700 10px ui-monospace, monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(inverted ? 'NAND' : 'AND', -6, 0);
+  withUprightText(ctx, -6, 0, rotation, () => {
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '700 10px ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(inverted ? 'NAND' : 'AND', 0, 0);
+  });
 }
 
 function drawOrShape(
@@ -1072,6 +1165,7 @@ function drawOrShape(
   inverted: boolean,
   xor: boolean,
   selected: boolean,
+  rotation: number,
 ) {
   const shift = xor ? 5 : 0;
   const tipX = inverted ? hw - 9 : hw - 2;
@@ -1100,11 +1194,13 @@ function drawOrShape(
     ctx.fill();
     ctx.stroke();
   }
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '700 9.5px ui-monospace, monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(xor ? (inverted ? 'XNOR' : 'XOR') : inverted ? 'NOR' : 'OR', -2, 0);
+  withUprightText(ctx, -2, 0, rotation, () => {
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '700 9.5px ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(xor ? (inverted ? 'XNOR' : 'XOR') : inverted ? 'NOR' : 'OR', 0, 0);
+  });
 }
 
 function drawTriangleGate(
@@ -1114,6 +1210,7 @@ function drawTriangleGate(
   inverted: boolean,
   triState: boolean,
   selected: boolean,
+  rotation: number,
 ) {
   const tipX = inverted ? hw - 9 : hw - 2;
   ctx.beginPath();
@@ -1140,11 +1237,13 @@ function drawTriangleGate(
     ctx.moveTo(0, hh);
     ctx.lineTo(0, hh * 0.45);
     ctx.stroke();
-    ctx.fillStyle = '#60a5fa';
-    ctx.font = '700 8.5px ui-monospace, monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('Z', -7, 0);
+    withUprightText(ctx, -7, 0, rotation, () => {
+      ctx.fillStyle = '#60a5fa';
+      ctx.font = '700 8.5px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('Z', 0, 0);
+    });
   }
 }
 
@@ -1154,6 +1253,7 @@ function drawMuxShape(
   hh: number,
   type: 'MUX' | 'DEMUX',
   selected: boolean,
+  rotation: number,
 ) {
   ctx.beginPath();
   if (type === 'MUX') {
@@ -1174,11 +1274,13 @@ function drawMuxShape(
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  ctx.fillStyle = '#e2e8f0';
-  ctx.font = '700 10px ui-monospace, monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(type, 0, 0);
+  withUprightText(ctx, 0, 0, rotation, () => {
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '700 10px ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(type, 0, 0);
+  });
 }
 
 function drawToggleGate(
@@ -1190,6 +1292,7 @@ function drawToggleGate(
   xCause: XCause | undefined,
   showSignals: boolean,
   rt?: RuntimeInputOverride,
+  rotation = gate.rotation,
 ) {
   const bw = gate.props.bitWidth ?? 1;
   // Physical switch position always reflects the switch's own driven setting (even when the net resolves to X)
@@ -1244,17 +1347,20 @@ function drawToggleGate(
       : '#94a3b8';
     ctx.fill();
   } else {
-    ctx.fillStyle = isUnknownNet
-      ? sig.color
-      : showSignals
-        ? '#f8fafc'
-        : drivenBit === BIT_1
-          ? '#bbf7d0'
-          : '#cbd5e1';
-    ctx.font = '700 12px ui-monospace, monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(formatValue(drivenVal, 'hex'), 0, 0);
+    const maxW = rotation % 180 === 0 ? hw * 2 - 8 : hh * 2 - 6;
+    withUprightText(ctx, 0, 0, rotation, () => {
+      ctx.fillStyle = isUnknownNet
+        ? sig.color
+        : showSignals
+          ? '#f8fafc'
+          : drivenBit === BIT_1
+            ? '#bbf7d0'
+            : '#cbd5e1';
+      ctx.font = '700 12px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(formatValue(drivenVal, 'hex'), 0, 0, maxW);
+    });
   }
 }
 
@@ -1349,6 +1455,7 @@ function drawConstGate(
   gate: GateInstance,
   val: LogicValue | undefined,
   showSignals: boolean,
+  rotation: number,
 ) {
   const sig = signalColor(val, showSignals);
   roundRect(ctx, -hw, -hh, hw * 2, hh * 2, 6);
@@ -1358,11 +1465,14 @@ function drawConstGate(
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  ctx.fillStyle = sig.color;
-  ctx.font = '700 12px ui-monospace, monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(val ? formatValue(val, 'hex') : (gate.props.value ?? '1'), 0, 0);
+  const maxW = rotation % 180 === 0 ? hw * 2 - 8 : hh * 2 - 6;
+  withUprightText(ctx, 0, 0, rotation, () => {
+    ctx.fillStyle = sig.color;
+    ctx.font = '700 12px ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(val ? formatValue(val, 'hex') : (gate.props.value ?? '1'), 0, 0, maxW);
+  });
 }
 
 function drawLedGate(
@@ -1371,6 +1481,7 @@ function drawLedGate(
   hh: number,
   val: LogicValue | undefined,
   showSignals: boolean,
+  rotation: number,
 ) {
   const sig = signalColor(val, showSignals);
   // Outer housing
@@ -1399,12 +1510,14 @@ function drawLedGate(
   ctx.fill();
   ctx.restore();
 
-  // Crisp state letter inside LED
-  ctx.fillStyle = '#0b1120';
-  ctx.font = '800 10px ui-monospace, monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(showSignals ? SIGNAL_LABELS[sig.bit] : '-', 0, 0.5);
+  // Crisp state letter inside LED (kept upright at all rotations)
+  withUprightText(ctx, 0, 0, rotation, () => {
+    ctx.fillStyle = '#0b1120';
+    ctx.font = '800 10px ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(showSignals ? SIGNAL_LABELS[sig.bit] : '-', 0, 0.5);
+  });
 }
 
 function drawChamferedSegment(
@@ -1445,6 +1558,7 @@ function drawSevenSegGate(
   gate: GateInstance,
   val: LogicValue | undefined,
   showSignals: boolean,
+  rotation: number,
 ) {
   roundRect(ctx, -hw, -hh, hw * 2, hh * 2, 8);
   ctx.fillStyle = '#090d16';
@@ -1478,58 +1592,67 @@ function drawSevenSegGate(
   const digitPitch = 50;
   const startX = -((cfg.digits - 1) * digitPitch) / 2;
 
-  for (let d = 0; d < cfg.digits; d++) {
-    const cx = startX + d * digitPitch;
-    let mask = 0;
-    let color = '#22c55e';
+  withUprightText(
+    ctx,
+    0,
+    0,
+    rotation,
+    () => {
+      for (let d = 0; d < cfg.digits; d++) {
+        const cx = startX + d * digitPitch;
+        let mask = 0;
+        let color = '#22c55e';
 
-    if (fitted) {
-      if (cfg.mode === 'direct') {
-        const hasX = fitted.bits.includes(BIT_X);
-        const allZ = fitted.bits.every((b) => b === BIT_Z);
-        if (hasX) {
-          mask = 0x79; // E
-          color = SIGNAL_COLORS[BIT_X];
-        } else if (allZ) {
-          mask = 0x40; // -
-          color = SIGNAL_COLORS[BIT_Z];
-        } else {
-          for (let i = 0; i < 7; i++) {
-            if (fitted.bits[i] === BIT_1) mask |= 1 << i;
+        if (fitted) {
+          if (cfg.mode === 'direct') {
+            const hasX = fitted.bits.includes(BIT_X);
+            const allZ = fitted.bits.every((b) => b === BIT_Z);
+            if (hasX) {
+              mask = 0x79; // E
+              color = SIGNAL_COLORS[BIT_X];
+            } else if (allZ) {
+              mask = 0x40; // -
+              color = SIGNAL_COLORS[BIT_Z];
+            } else {
+              for (let i = 0; i < 7; i++) {
+                if (fitted.bits[i] === BIT_1) mask |= 1 << i;
+              }
+            }
+          } else {
+            // Left-to-right: MSB nibble first (d=0 is highest nibble, d=digits-1 is LSB nibble)
+            const nibbleIdx = cfg.digits - 1 - d;
+            const nibbleBits = fitted.bits.slice(nibbleIdx * 4, nibbleIdx * 4 + 4);
+            if (nibbleBits.includes(BIT_X)) {
+              mask = 0x79; // E
+              color = SIGNAL_COLORS[BIT_X];
+            } else if (nibbleBits.includes(BIT_Z)) {
+              mask = 0x40; // -
+              color = SIGNAL_COLORS[BIT_Z];
+            } else {
+              let v = 0;
+              for (let k = 0; k < 4; k++) {
+                if (nibbleBits[k] === BIT_1) v |= 1 << k;
+              }
+              mask = HEX_TO_7SEG[v & 0xf];
+            }
           }
         }
-      } else {
-        // Left-to-right: MSB nibble first (d=0 is highest nibble, d=digits-1 is LSB nibble)
-        const nibbleIdx = cfg.digits - 1 - d;
-        const nibbleBits = fitted.bits.slice(nibbleIdx * 4, nibbleIdx * 4 + 4);
-        if (nibbleBits.includes(BIT_X)) {
-          mask = 0x79; // E
-          color = SIGNAL_COLORS[BIT_X];
-        } else if (nibbleBits.includes(BIT_Z)) {
-          mask = 0x40; // -
-          color = SIGNAL_COLORS[BIT_Z];
-        } else {
-          let v = 0;
-          for (let k = 0; k < 4; k++) {
-            if (nibbleBits[k] === BIT_1) v |= 1 << k;
-          }
-          mask = HEX_TO_7SEG[v & 0xf];
-        }
-      }
-    }
 
-    segs.forEach(([x1, y1, x2, y2], idx) => {
-      const lit = (mask & (1 << idx)) !== 0;
-      ctx.save();
-      if (lit) {
-        ctx.shadowColor = color;
-        ctx.shadowBlur = 10;
+        segs.forEach(([x1, y1, x2, y2], idx) => {
+          const lit = (mask & (1 << idx)) !== 0;
+          ctx.save();
+          if (lit) {
+            ctx.shadowColor = color;
+            ctx.shadowBlur = 10;
+          }
+          ctx.fillStyle = lit ? color : '#1a2436';
+          drawChamferedSegment(ctx, cx + x1, y1, cx + x2, y2, 3.1, 3.1);
+          ctx.restore();
+        });
       }
-      ctx.fillStyle = lit ? color : '#1a2436';
-      drawChamferedSegment(ctx, cx + x1, y1, cx + x2, y2, 3.1, 3.1);
-      ctx.restore();
-    });
-  }
+    },
+    'no-upside-down',
+  );
 }
 
 function drawNumDisplayGate(
@@ -1539,6 +1662,7 @@ function drawNumDisplayGate(
   gate: GateInstance,
   val: LogicValue | undefined,
   showSignals: boolean,
+  rotation: number,
 ) {
   const reqWidth = Math.max(1, gate.props.bitWidth ?? 4);
   const fracBits = Math.max(0, Math.min(reqWidth, Math.round(gate.props.fracBits ?? 0)));
@@ -1554,19 +1678,29 @@ function drawNumDisplayGate(
 
   const text = showSignals && fitted ? formatValue(fitted, radix, fracBits) : '---';
   const fontSize = text.length > 9 ? 10.5 : text.length > 6 ? 12 : 14;
-  ctx.fillStyle = showSignals ? (sig.bit === BIT_0 ? '#e2e8f0' : sig.color) : '#64748b';
-  ctx.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, monospace`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text, 0, -2, hw * 2 - 10);
-
   const fmtMeta =
     fracBits > 0
       ? `${radix.toUpperCase()} · Q${reqWidth - fracBits}.${fracBits}`
       : `${radix.toUpperCase()} · ${reqWidth}b`;
-  ctx.fillStyle = '#64748b';
-  ctx.font = '600 8.5px ui-monospace, monospace';
-  ctx.fillText(fmtMeta, 0, 13, hw * 2 - 8);
+
+  withUprightText(
+    ctx,
+    0,
+    0,
+    rotation,
+    () => {
+      ctx.fillStyle = showSignals ? (sig.bit === BIT_0 ? '#e2e8f0' : sig.color) : '#64748b';
+      ctx.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, 0, -2, hw * 2 - 10);
+
+      ctx.fillStyle = '#64748b';
+      ctx.font = '600 8.5px ui-monospace, monospace';
+      ctx.fillText(fmtMeta, 0, 13, hw * 2 - 8);
+    },
+    'no-upside-down',
+  );
 }
 
 function drawModulePortGate(
@@ -1577,6 +1711,7 @@ function drawModulePortGate(
   color: string,
   showSignals: boolean,
   rt?: RuntimeInputOverride,
+  rotation = gate.rotation,
 ) {
   const isIn = gate.type === 'MODULE_IN';
   const bw = gate.props.bitWidth ?? 1;
@@ -1601,13 +1736,22 @@ function drawModulePortGate(
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  ctx.fillStyle = editOn ? '#bbf7d0' : '#f8fafc';
-  ctx.font = '700 11px ui-monospace, monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
   const lbl =
     bw > 1 ? `${gate.label || (isIn ? 'IN' : 'OUT')}[${bw}]` : gate.label || (isIn ? 'IN' : 'OUT');
-  drawOverbarText(ctx, lbl, -4, 0, hw * 2 - 16);
+  withUprightText(
+    ctx,
+    -4,
+    0,
+    rotation,
+    () => {
+      ctx.fillStyle = editOn ? '#bbf7d0' : '#f8fafc';
+      ctx.font = '700 11px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawOverbarText(ctx, lbl, 0, 0, hw * 2 - 16);
+    },
+    'no-upside-down',
+  );
 }
 
 function drawTunnelGate(
@@ -1617,6 +1761,7 @@ function drawTunnelGate(
   gate: GateInstance,
   val: LogicValue | undefined,
   showSignals: boolean,
+  rotation = gate.rotation,
 ) {
   const sig = signalColor(val, showSignals);
   const bw = gate.props.bitWidth ?? 1;
@@ -1665,7 +1810,7 @@ function drawTunnelGate(
   ctx.save();
   ctx.fillStyle = showSignals && sig.bit !== BIT_0 ? sig.color : '#e2e8f0';
   ctx.textBaseline = 'bottom';
-  if (gate.rotation === 180) {
+  if (rotation === 180) {
     ctx.translate(labelStartX + textW / 2, hasBar ? -5.5 : -3.5);
     ctx.rotate(Math.PI);
     ctx.textAlign = 'center';
@@ -1683,6 +1828,7 @@ function drawSplitterGate(
   hw: number,
   hh: number,
   gate: GateInstance,
+  rotation: number,
 ) {
   const isSplit = (gate.props.splitMode ?? 'split') === 'split';
   roundRect(ctx, -hw + 6, -hh + 4, (hw - 6) * 2, (hh - 4) * 2, 5);
@@ -1700,11 +1846,13 @@ function drawSplitterGate(
   ctx.lineTo(isSplit ? -6 : 6, hh - 10);
   ctx.stroke();
 
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '700 8.5px ui-monospace, monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(isSplit ? 'SPL' : 'MRG', isSplit ? 6 : -6, 0);
+  withUprightText(ctx, isSplit ? 6 : -6, 0, rotation, () => {
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '700 8.5px ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(isSplit ? 'SPL' : 'MRG', 0, 0);
+  });
 }
 
 function drawInterfaceGate(
@@ -1712,6 +1860,7 @@ function drawInterfaceGate(
   hw: number,
   hh: number,
   gate: GateInstance,
+  rotation: number,
 ) {
   roundRect(ctx, -hw, -hh, hw * 2, hh * 2, 8);
   ctx.fillStyle = '#1e1b4b';
@@ -1725,12 +1874,21 @@ function drawInterfaceGate(
   roundRect(ctx, -hw + 1, -hh + 1, hw * 2 - 2, 18, 7);
   ctx.fill();
 
-  ctx.fillStyle = '#e9d5ff';
-  ctx.font = '700 9.5px ui-monospace, monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
   const mode = gate.props.bundleMode === 'unpack' ? 'UNPACK' : 'PACK';
-  drawOverbarText(ctx, `${gate.props.interfaceName || 'if'} (${mode})`, 0, -hh + 10);
+  withUprightText(
+    ctx,
+    0,
+    -hh + 10,
+    rotation,
+    () => {
+      ctx.fillStyle = '#e9d5ff';
+      ctx.font = '700 9.5px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawOverbarText(ctx, `${gate.props.interfaceName || 'if'} (${mode})`, 0, 0, hw * 2 - 12);
+    },
+    'no-upside-down',
+  );
 }
 
 function drawIcBlockGate(
@@ -1740,6 +1898,7 @@ function drawIcBlockGate(
   gate: GateInstance,
   snapshot: SimulationSnapshot | null,
   showSignals: boolean,
+  rotation: number,
 ) {
   roundRect(ctx, -hw, -hh, hw * 2, hh * 2, 8);
   ctx.fillStyle = '#162033';
@@ -1766,10 +1925,6 @@ function drawIcBlockGate(
   ctx.fillStyle = accent;
   ctx.fillRect(-hw + 8, -hh, (hw - 8) * 2, 3);
 
-  ctx.fillStyle = '#f1f5f9';
-  ctx.font = '700 11px ui-monospace, monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
   const reduceSym: Record<string, string> = {
     and: '&',
     or: '|',
@@ -1803,26 +1958,39 @@ function drawIcBlockGate(
     RAM: `RAM ${1 << (gate.props.addrBits ?? 4)}×${gate.props.dataBits ?? 4}`,
     ROM: `ROM ${1 << (gate.props.addrBits ?? 4)}×${gate.props.dataBits ?? 4}`,
   };
-  ctx.fillText(titleMap[gate.type] ?? gate.type, 0, -6);
-
-  if (gate.type === 'BIT_EXT') {
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '600 9.5px ui-monospace, monospace';
-    ctx.fillText(`${gate.props.inBitWidth ?? 4}→${gate.props.outBitWidth ?? 8}b`, 0, 10);
-  } else if (gate.type === 'MULTIPLIER') {
-    const outW = gate.props.outBitWidth ?? Math.min(64, (gate.props.bitWidth ?? 4) * 2);
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '600 9.5px ui-monospace, monospace';
-    ctx.fillText(`→ ${outW}b`, 0, 10);
-  }
-
-  // Show live stored value for sequential components
   const stored = snapshot?.gateInternalValues[gate.id];
-  if (showSignals && stored) {
-    ctx.fillStyle = '#22c55e';
+  const maxTextW = (rotation % 180 === 0 ? hw : hh) * 2 - 14;
+
+  withUprightText(ctx, 0, 0, rotation, () => {
+    ctx.fillStyle = '#f1f5f9';
     ctx.font = '700 11px ui-monospace, monospace';
-    ctx.fillText(formatValue(stored, stored.width > 1 ? 'hex' : 'bin'), 0, 12);
-  }
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(titleMap[gate.type] ?? gate.type, 0, -6, maxTextW);
+
+    if (gate.type === 'BIT_EXT') {
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '600 9.5px ui-monospace, monospace';
+      ctx.fillText(
+        `${gate.props.inBitWidth ?? 4}→${gate.props.outBitWidth ?? 8}b`,
+        0,
+        10,
+        maxTextW,
+      );
+    } else if (gate.type === 'MULTIPLIER') {
+      const outW = gate.props.outBitWidth ?? Math.min(64, (gate.props.bitWidth ?? 4) * 2);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '600 9.5px ui-monospace, monospace';
+      ctx.fillText(`→ ${outW}b`, 0, 10, maxTextW);
+    }
+
+    // Show live stored value for sequential components
+    if (showSignals && stored) {
+      ctx.fillStyle = '#22c55e';
+      ctx.font = '700 11px ui-monospace, monospace';
+      ctx.fillText(formatValue(stored, stored.width > 1 ? 'hex' : 'bin'), 0, 12, maxTextW);
+    }
+  });
 }
 
 /**
@@ -1840,6 +2008,7 @@ function drawSubcircuitGate(
   snapshot: SimulationSnapshot | null,
   state: RenderContextState,
   depth: number,
+  rotation: number,
 ) {
   const subId = gate.props.subcircuitId;
   const subDoc = subId ? project.circuits[subId] : undefined;
@@ -1869,10 +2038,6 @@ function drawSubcircuitGate(
   roundRect(ctx, -hw + 1, -hh + 1, hw * 2 - 2, headerH, 9);
   ctx.fillStyle = isStub ? 'rgba(245, 158, 11, 0.2)' : 'rgba(30, 41, 59, 0.92)';
   ctx.fill();
-  ctx.fillStyle = isStub ? '#fcd34d' : '#e2e8f0';
-  ctx.font = '700 10px ui-monospace, monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
   const badge = isStub
     ? 'STUB'
     : mode === 'live'
@@ -1881,15 +2046,32 @@ function drawSubcircuitGate(
         ? '◎ VIEW'
         : 'BOX';
   const title = `${subDoc?.name ?? 'Module'}  [${badge}]`;
-  drawOverbarText(ctx, title, 0, -hh + headerH / 2 + 1);
+  withUprightText(
+    ctx,
+    0,
+    -hh + headerH / 2 + 1,
+    rotation,
+    () => {
+      ctx.fillStyle = isStub ? '#fcd34d' : '#e2e8f0';
+      ctx.font = '700 10px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawOverbarText(ctx, title, 0, 0, hw * 2 - 12);
+    },
+    'no-upside-down',
+  );
   ctx.restore();
 
+  const bodyMaxW = (rotation % 180 === 0 ? hw : hh) * 2 - 16;
+
   if (isStub) {
-    ctx.fillStyle = '#fbbf24';
-    ctx.font = '600 9.5px Inter, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('External Module (No Impl)', 0, 8);
+    withUprightText(ctx, 0, 8, rotation, () => {
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = '600 9.5px Inter, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('External Module (No Impl)', 0, 0, bodyMaxW);
+    });
     return;
   }
 
@@ -1945,24 +2127,29 @@ function drawSubcircuitGate(
         {
           ...state,
           simActive: mode === 'live' && state.simActive,
+          parentRotationDeg: rotation,
         },
         depth + 1,
       );
       ctx.restore();
     } else if (innerW > 20 && innerH > 20) {
       // Zoomed far out: crisp lightweight label instead of sub-pixel nested shapes
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '600 10px ui-monospace, monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(`${subDoc.gates.length} gates`, 0, 8);
+      withUprightText(ctx, 0, 8, rotation, () => {
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '600 10px ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${subDoc.gates.length} gates`, 0, 0, bodyMaxW);
+      });
     }
   } else if (mode === 'box') {
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '700 12px ui-monospace, monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    drawOverbarText(ctx, subDoc?.name ?? 'MODULE', 0, 8);
+    withUprightText(ctx, 0, 8, rotation, () => {
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '700 12px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawOverbarText(ctx, subDoc?.name ?? 'MODULE', 0, 0, bodyMaxW);
+    });
   }
 }
 

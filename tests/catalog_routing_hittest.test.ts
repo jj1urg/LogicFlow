@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getTextCounterRotationDeg } from '../src/canvas/renderer';
 import {
   computeTouchPanVelocity,
   gatesInRect,
@@ -1149,5 +1150,19 @@ describe('Canvas Hit-Testing & Viewport Coordinate Transforms', () => {
     expect(r120.stopped).toBe(true);
     expect(Math.abs(r60.totalX - r120.totalX)).toBeLessThan(2);
     expect(Math.abs(r60.totalY - r120.totalY)).toBeLessThan(2);
+  });
+
+  it('computes upright text counter-rotation angles accurately across all component rotations', () => {
+    // Full upright mode: net screen angle (rot + counter) === 0 mod 360 for all 0/90/180/270°
+    for (const rot of [0, 90, 180, 270, 360, -90]) {
+      const counter = getTextCounterRotationDeg(rot, 'upright');
+      expect((((rot + counter) % 360) + 360) % 360).toBe(0);
+    }
+    // No-upside-down mode: flips 180° to 0° while keeping 0°/90°/270° aligned along the component axis
+    expect(getTextCounterRotationDeg(0, 'no-upside-down')).toBe(0);
+    expect(getTextCounterRotationDeg(90, 'no-upside-down')).toBe(0);
+    expect(getTextCounterRotationDeg(180, 'no-upside-down')).toBe(180);
+    expect(getTextCounterRotationDeg(270, 'no-upside-down')).toBe(0);
+    expect(getTextCounterRotationDeg(-180, 'no-upside-down')).toBe(180);
   });
 });

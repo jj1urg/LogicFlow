@@ -153,12 +153,15 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
     const wrap = canvasWrapRef.current;
     const curResolved = resolvedRef.current;
     if (!wrap || !curResolved) return;
-    const rect = wrap.getBoundingClientRect();
-    if (rect.width < 10 || rect.height < 10) return;
+    // Use untransformed layout dimensions (clientWidth/clientHeight) rather than getBoundingClientRect()
+    // so CSS entrance scale animation (scale(0.84) -> scale(1)) never skews initial fit or canvas backing size!
+    const width = wrap.clientWidth;
+    const height = wrap.clientHeight;
+    if (width < 10 || height < 10) return;
 
     const gates = curResolved.circuit.gates;
     if (gates.length === 0) {
-      viewportRef.current = { x: rect.width / 2, y: rect.height / 2, zoom: 1 };
+      viewportRef.current = { x: width / 2, y: height / 2, zoom: 1 };
       setZoomPct(100);
       setRenderTick((t) => t + 1);
       return;
@@ -178,15 +181,12 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
 
     const contentW = Math.max(120, maxX - minX + 90);
     const contentH = Math.max(90, maxY - minY + 90);
-    const zoom = Math.max(
-      0.2,
-      Math.min(1.8, Math.min(rect.width / contentW, rect.height / contentH)),
-    );
+    const zoom = Math.max(0.2, Math.min(1.8, Math.min(width / contentW, height / contentH)));
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
     viewportRef.current = {
-      x: rect.width / 2 - cx * zoom,
-      y: rect.height / 2 - cy * zoom,
+      x: width / 2 - cx * zoom,
+      y: height / 2 - cy * zoom,
       zoom,
     };
     setZoomPct(Math.round(zoom * 100));
@@ -200,8 +200,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
       crumbs.scrollLeft = crumbs.scrollWidth;
     }
     if (!resolvedCircuitId) return;
-    const id = requestAnimationFrame(() => fitCircuitToPopup());
-    return () => cancelAnimationFrame(id);
+    fitCircuitToPopup();
   }, [pathKey, resolvedCircuitId, fitCircuitToPopup]);
 
   // Track popup container resizes so canvas redraws sharply
@@ -219,11 +218,12 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
     const wrap = canvasWrapRef.current;
     if (!canvas || !wrap || !resolved) return;
 
-    const rect = wrap.getBoundingClientRect();
-    if (rect.width < 4 || rect.height < 4) return;
+    const width = wrap.clientWidth;
+    const height = wrap.clientHeight;
+    if (width < 4 || height < 4) return;
     const dpr = window.devicePixelRatio || 1;
-    const cw = Math.floor(rect.width * dpr);
-    const ch = Math.floor(rect.height * dpr);
+    const cw = Math.floor(width * dpr);
+    const ch = Math.floor(height * dpr);
     if (canvas.width !== cw || canvas.height !== ch) {
       canvas.width = cw;
       canvas.height = ch;
@@ -233,7 +233,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    renderCanvas(ctx, rect.width, rect.height, resolved.circuit, project, resolved.snapshot, {
+    renderCanvas(ctx, width, height, resolved.circuit, project, resolved.snapshot, {
       viewport: viewportRef.current,
       selectedGateIds: new Set(),
       selectedWireIds: new Set(),
@@ -301,10 +301,19 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const zoomAtClientPt = (clientX: number, clientY: number, factor: number) => {
+    const clientToCanvasPt = (clientX: number, clientY: number) => {
       const rect = canvas.getBoundingClientRect();
-      const sx = clientX - rect.left;
-      const sy = clientY - rect.top;
+      const scaleX = rect.width > 0 && canvas.clientWidth > 0 ? canvas.clientWidth / rect.width : 1;
+      const scaleY =
+        rect.height > 0 && canvas.clientHeight > 0 ? canvas.clientHeight / rect.height : 1;
+      return {
+        x: (clientX - rect.left) * scaleX,
+        y: (clientY - rect.top) * scaleY,
+      };
+    };
+
+    const zoomAtClientPt = (clientX: number, clientY: number, factor: number) => {
+      const { x: sx, y: sy } = clientToCanvasPt(clientX, clientY);
       const vp = viewportRef.current;
       const nextZoom = Math.max(0.15, Math.min(3.5, vp.zoom * factor));
       const wx = (sx - vp.x) / vp.zoom;
@@ -490,9 +499,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
         const panDx = cx - pinchState.cx;
         const panDy = cy - pinchState.cy;
         const factor = pinchState.dist > 1 ? dist / pinchState.dist : 1;
-        const rect = canvas.getBoundingClientRect();
-        const sx = cx - rect.left;
-        const sy = cy - rect.top;
+        const { x: sx, y: sy } = clientToCanvasPt(cx, cy);
         const vp = viewportRef.current;
         const movedX = vp.x + panDx;
         const movedY = vp.y + panDy;
@@ -561,11 +568,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
       // Double-tap on a child SUBCIRCUIT dives into it (matching top canvas!)
       const curResolved = resolvedRef.current;
       if (!curResolved) return;
-      const rect = canvas.getBoundingClientRect();
-      const world = screenToWorld(
-        { x: st.startX - rect.left, y: st.startY - rect.top },
-        viewportRef.current,
-      );
+      const world = screenToWorld(clientToCanvasPt(st.startX, st.startY), viewportRef.current);
       const gate = hitTestGate(world, curResolved.circuit, projectRef.current);
       if (gate?.type === 'SUBCIRCUIT' && gate.props.subcircuitId) {
         const now = performance.now();
@@ -615,11 +618,10 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
   const adjustZoom = (factor: number) => {
     const wrap = canvasWrapRef.current;
     if (!wrap) return;
-    const rect = wrap.getBoundingClientRect();
     const vp = viewportRef.current;
     const nextZoom = Math.max(0.15, Math.min(3.5, vp.zoom * factor));
-    const cx = rect.width / 2;
-    const cy = rect.height / 2;
+    const cx = wrap.clientWidth / 2;
+    const cy = wrap.clientHeight / 2;
     const wx = (cx - vp.x) / vp.zoom;
     const wy = (cy - vp.y) / vp.zoom;
     viewportRef.current = {
@@ -656,8 +658,11 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
       return;
     }
     const rect = canvas.getBoundingClientRect();
+    const scaleX = rect.width > 0 && canvas.clientWidth > 0 ? canvas.clientWidth / rect.width : 1;
+    const scaleY =
+      rect.height > 0 && canvas.clientHeight > 0 ? canvas.clientHeight / rect.height : 1;
     const world = screenToWorld(
-      { x: e.clientX - rect.left, y: e.clientY - rect.top },
+      { x: (e.clientX - rect.left) * scaleX, y: (e.clientY - rect.top) * scaleY },
       viewportRef.current,
     );
     const pin = hitTestPin(world, circuit, project, 13 / Math.max(0.5, viewportRef.current.zoom));
@@ -674,8 +679,11 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
+    const scaleX = rect.width > 0 && canvas.clientWidth > 0 ? canvas.clientWidth / rect.width : 1;
+    const scaleY =
+      rect.height > 0 && canvas.clientHeight > 0 ? canvas.clientHeight / rect.height : 1;
     const world = screenToWorld(
-      { x: e.clientX - rect.left, y: e.clientY - rect.top },
+      { x: (e.clientX - rect.left) * scaleX, y: (e.clientY - rect.top) * scaleY },
       viewportRef.current,
     );
     const gate = hitTestGate(world, circuit, project);
