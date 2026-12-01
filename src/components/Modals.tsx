@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -7,6 +7,7 @@ import {
   FileCode2,
   FilePlus2,
   GripVertical,
+  HelpCircle,
   RotateCcw,
   Trash2,
   Upload,
@@ -961,57 +962,363 @@ export const MemoryEditorModal: React.FC<{
   );
 };
 
-// --- 5. Keyboard Shortcuts Modal ---
+// --- 5. Help Guide & Keyboard Shortcuts Modal ---
 
 export const ShortcutsModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
-  const rows: [string, string][] = [
-    ['左クリック (端子 → 端子)', 'ワイヤーを接続（自由配線モード中は途中クリックで経由点追加）'],
-    ['左クリック (スイッチ/ボタン/CLK)', 'リアルタイムに信号値をトグル・パルス操作'],
-    ['ダブルクリック (モジュール)', 'モジュールの内部回路タブを開く'],
-    ['ダブルクリック (ワイヤー)', 'ネットラベルを素早く設定'],
-    ['右クリック', 'ネットラベル・回転・複製・表示モードなどのコンテキストメニュー'],
-    ['ドラッグ (パーツ / 空き領域)', 'パーツの移動 / 範囲選択マーキー'],
+  const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
+
+  const tocItems = [
+    { id: 'basic', label: '1. 基本操作' },
+    { id: 'sim', label: '2. 実行・4値信号' },
+    { id: 'shortcuts', label: '3. ショートカット' },
+    { id: 'modules', label: '4. モジュール・階層' },
+    { id: 'tools', label: '5. ウォッチ・メモリ・保存' },
+    { id: 'touch', label: '6. タッチ操作' },
+    { id: 'hdl', label: '7. HDL連携 (任意)' },
+  ];
+
+  const scrollToSection = (id: string) => {
+    sectionRefs.current[id]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const mouseRows: [string, string][] = [
     [
-      'トラックパッド (二本指 / ピンチ)',
-      '上下左右キャンバス移動 / キャンバス拡大縮小（ブラウザズーム抑止）',
+      'パーツ配置 / 差し替え',
+      '左パレットからドラッグ＆ドロップ（またはクリック）で配置。既存パーツの上へ別パーツをドロップすると、接続配線を保ったままパーツを差し替えられます（右クリック／インスペクタからも実行可）。',
     ],
     [
-      'マウス (ホイール / 中ドラッグ or Space+ドラッグ)',
-      'カーソル位置ズーム / キャンバス移動（下部バーでモード切替可）',
+      '左クリック (端子 → 端子)',
+      'ワイヤーを接続（既存ワイヤー上のクリックで T 字分岐接続、自由配線モード中は途中クリックで経由点追加）。同一出力からの分岐は共通幹線を共有し、分岐点にハンダドットが付きます。',
     ],
+    [
+      'ワイヤー編集 / 再延長',
+      '選択中のワイヤーの線分や角ハンドルをドラッグして経路を手動調整できます。パーツ削除等で未接続になった終端（中抜きリング）からは、そのまま配線を延長・他端子へ再統合できます。',
+    ],
+    [
+      'ダブルクリック (ワイヤー)',
+      'ネットラベルを素早く設定（同じ名前の TUNNEL やラベル付きワイヤー同士は論理的に接続）。',
+    ],
+    [
+      '右クリック',
+      'パーツ差し替え・配線を残して削除・ネットラベル・90°回転・複製・ウォッチ登録・モジュール表示切替・全配線再レイアウト等のメニューを表示。',
+    ],
+    [
+      'ドラッグ (パーツ / 空き領域)',
+      'パーツの移動（接続ワイヤーは自動追従）/ 空き領域ドラッグで複数パーツを範囲選択。',
+    ],
+    [
+      'トラックパッド / マウス移動',
+      'トラックパッド: 二本指で移動・ピンチでズーム。マウス: ホイールでカーソル位置ズーム、中ドラッグ / Space+ドラッグ / Shift+ホイールで移動（下部バーで自動・トラックパッド・マウス切替可）。',
+    ],
+  ];
+
+  const shortcutRows: [string, string][] = [
     ['R', '選択中のパーツを 90° 回転'],
-    ['L', '選択中ワイヤーにネットラベル設定'],
-    ['G', 'グリッド配線 / 自由配線モード切替'],
-    ['F', '回路全体が収まるようにズーム調整'],
-    ['Space (単押し) / S', 'クロック自動発振 ON/OFF / クロック1ステップ進める'],
+    ['L', '選択中ワイヤーにネットラベルを設定'],
+    ['G', 'グリッド自動配線 / 自由配線モード切替'],
+    ['F', '回路全体が画面に収まるようにフィット表示'],
+    ['Space (単押し) / S', 'クロック自動発振 ON/OFF / クロックを 1 ステップ進める'],
     ['Ctrl+C / Ctrl+V / Ctrl+D', 'コピー / ペースト / 複製'],
     ['Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z)', '元に戻す / やり直す'],
     ['Ctrl+A / Delete (Backspace)', '全選択 / 選択項目を削除'],
-    ['Escape', '配線中キャンセル / 選択解除'],
+    ['Escape', '配線キャンセル / 選択解除'],
+    ['?', 'この操作ガイド・ショートカット画面を開閉'],
+  ];
+
+  const signalLegend: { code: string; label: string; color: string; dashed?: boolean }[] = [
+    { code: '0', label: 'LOW (0)', color: '#64748b' },
+    { code: '1', label: 'HIGH (1)', color: '#22c55e' },
+    { code: 'Z', label: '未接続 / Hi-Z', color: '#3b82f6', dashed: true },
+    { code: 'X', label: '0/1 バス衝突', color: '#ef4444' },
+    { code: 'X', label: '発振ループ', color: '#ec4899' },
+    { code: 'X', label: '不定 / 伝播', color: '#f97316' },
+    { code: 'X', label: '未実装 Stub', color: '#f59e0b' },
   ];
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-card wide help-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <div className="modal-title">操作方法・キーボードショートカット</div>
-          <button className="icon-btn" onClick={onClose}>
+          <div className="modal-title">
+            <HelpCircle size={16} />
+            操作ガイド・機能一覧・キーボードショートカット
+          </div>
+          <button className="icon-btn" onClick={onClose} title="閉じる">
             <X size={16} />
           </button>
         </div>
-        <div className="modal-body">
-          <table className="shortcut-table">
-            <tbody>
-              {rows.map(([k, desc]) => (
-                <tr key={k}>
-                  <td>
-                    <kbd>{k}</kbd>
-                  </td>
-                  <td>{desc}</td>
-                </tr>
+
+        <div className="help-toc" role="navigation" aria-label="目次">
+          {tocItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="help-toc-pill"
+              onClick={() => scrollToSection(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="modal-body help-modal-body">
+          {/* 1. 基本操作（最優先） */}
+          <section
+            className="help-section"
+            ref={(el) => {
+              sectionRefs.current['basic'] = el;
+            }}
+          >
+            <h3 className="help-section-title">1. 基本操作（パーツ配置・配線・移動）</h3>
+            <table className="shortcut-table">
+              <tbody>
+                {mouseRows.map(([k, desc]) => (
+                  <tr key={k}>
+                    <td>
+                      <kbd>{k}</kbd>
+                    </td>
+                    <td>{desc}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="help-tip">
+              <strong>否定信号の上線表記:</strong> ラベル・端子名・ネット名に{' '}
+              <code>~&#123;RST&#125;</code> や <code>WR_~&#123;EN&#125;</code> のように書くと、
+              <span className="help-overbar-sample">
+                <OverbarText text="~{RST}" />
+              </span>{' '}
+              ・{' '}
+              <span className="help-overbar-sample">
+                <OverbarText text="WR_~{EN}" />
+              </span>{' '}
+              のように否定バー付きで表示されます。
+            </div>
+          </section>
+
+          {/* 2. シミュレーション実行 & 4値信号 */}
+          <section
+            className="help-section"
+            ref={(el) => {
+              sectionRefs.current['sim'] = el;
+            }}
+          >
+            <h3 className="help-section-title">2. シミュレーション実行 ＆ 4 値信号の見方</h3>
+            <ul className="help-list">
+              <li>
+                <strong>入力パーツの直接操作:</strong> トグルスイッチ・モジュール入力 (
+                <code>IN</code>)・クロック (<code>CLK</code>) はクリックで即座に 0/1
+                切替、プッシュボタン (<code>BTN</code>) は押下中のみ 1
+                になります（多ビット入力は右インスペクタから <code>0xA</code> 等で変更可）。
+              </li>
+              <li>
+                <strong>リアルタイム / 編集・実行分離モード:</strong>{' '}
+                通常は編集と同時に動く「リアルタイム」が便利です。規模が大きい回路では上部バーで「分離モード」に切り替えると、編集中は計算を止め、実行開始時にネットリストを事前コンパイルして高速に動作します（数値表示器の基数・小数点位置は実行中も変更可能）。
+              </li>
+              <li>
+                <strong>クロック制御:</strong> 上部バーの再生ボタン（または <kbd>Space</kbd>
+                ）で自動発振（0.5〜20 Hz 調整可）、ステップボタン（または <kbd>S</kbd>
+                ）で 1 回だけ反転、リセットボタンで全 FF・レジスタ・カウンタを初期値へ戻します。
+              </li>
+              <li>
+                <strong>異なるビット幅の接続:</strong> 不足する上位ビットは <code>0</code>{' '}
+                で自動補完（全 <code>Z</code> や全 <code>X</code>{' '}
+                はそのまま維持）、超過する上位ビットは切り捨てられます。
+              </li>
+            </ul>
+            <div className="help-signal-grid">
+              {signalLegend.map((s) => (
+                <div key={`${s.code}-${s.label}`} className="help-signal-chip">
+                  <span
+                    className={`help-signal-line${s.dashed ? ' dashed' : ''}`}
+                    style={{ borderColor: s.color }}
+                  />
+                  <span className="help-signal-code" style={{ color: s.color }}>
+                    {s.code}
+                  </span>
+                  <span className="help-signal-label">{s.label}</span>
+                </div>
               ))}
-            </tbody>
-          </table>
+            </div>
+          </section>
+
+          {/* 3. キーボードショートカット */}
+          <section
+            className="help-section"
+            ref={(el) => {
+              sectionRefs.current['shortcuts'] = el;
+            }}
+          >
+            <h3 className="help-section-title">3. キーボードショートカット一覧</h3>
+            <table className="shortcut-table">
+              <tbody>
+                {shortcutRows.map(([k, desc]) => (
+                  <tr key={k}>
+                    <td>
+                      <kbd>{k}</kbd>
+                    </td>
+                    <td>{desc}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+
+          {/* 4. モジュール・階層設計・ライブ中身表示 */}
+          <section
+            className="help-section"
+            ref={(el) => {
+              sectionRefs.current['modules'] = el;
+            }}
+          >
+            <h3 className="help-section-title">
+              4. モジュール（サブ回路）・階層設計 ＆ ライブ中身表示
+            </h3>
+            <ul className="help-list">
+              <li>
+                <strong>モジュールの作り方とタブ管理:</strong> 上部タブバーの <code>+</code>{' '}
+                で新しい回路タブを作り、入出力ポート (<code>IN</code> / <code>OUT</code>)
+                を配置すると、左パレットの「カスタムモジュール」から別回路へ部品として配置できます。タブはドラッグで並び替え、
+                <strong>ダブルクリックで名前変更</strong>（パレットの鉛筆ボタンからも可）、
+                <code>×</code> で閉じてスタート画面へ戻ることも可能です（定義はパレットに保持）。
+              </li>
+              <li>
+                <strong>ライブ中身拡大ポップアップ（親の信号反映）:</strong>{' '}
+                配置したサブモジュールを <strong>ダブルクリック</strong>
+                （または分離実行中の長押し／右クリックメニュー）すると、親回路を動かしたまま内部信号のリアルタイム変化を拡大・パン閲覧できるポップアップが開きます。さらに中の子モジュールをダブルクリックして深く潜入し、上部のパンくずリストで戻れます。
+              </li>
+              <li>
+                <strong>別タブで独立編集・単体テスト:</strong> モジュール定義を独立編集したい場合は{' '}
+                <kbd>Shift + ダブルクリック</kbd>
+                、右クリックメニュー、またはポップアップ上部の「別タブで編集」を使います。
+              </li>
+              <li>
+                <strong>3 段階の表示モード:</strong> 上部バー（全体）またはインスペクタ（個別）で{' '}
+                <code>ライブ中身</code>（4 値着色あり）/ <code>内部プレビュー</code>（軽量）/
+                <code>IC ボックス</code> を切り替えられます。
+              </li>
+              <li>
+                <strong>シンボル定義エディタ:</strong>{' '}
+                モジュール枠サイズや各端子の配置辺（左・右・上・下）・並び順を 4
+                辺ドラッグ＆ドロップでカスタマイズできます。未設定時はキャンバス上の座標と向きから自動配置され、「自動定義に戻す」でいつでも復帰可能です。
+              </li>
+            </ul>
+          </section>
+
+          {/* 5. ウォッチ・波形・メモリ・便利パーツ・保存 */}
+          <section
+            className="help-section"
+            ref={(el) => {
+              sectionRefs.current['tools'] = el;
+            }}
+          >
+            <h3 className="help-section-title">
+              5. ウォッチ・波形チャート・メモリ ＆ プロジェクト保存
+            </h3>
+            <ul className="help-list">
+              <li>
+                <strong>信号ウォッチ ＆ 波形チャート:</strong> 上部バーの「ウォッチ /
+                波形」ボタン、またはワイヤー／パーツの右クリック「ウォッチに追加」で複数信号を登録できます。4
+                値カラー付きの現在値（<code>自動 / HEX / BIN / DEC / SIGNED</code>）と最大 128
+                ステップのタイムチャートを閲覧でき、波形ホバーで過去ステップの値を参照できます（登録信号は右インスペクタ下部にも常時表示）。
+              </li>
+              <li>
+                <strong>RAM / ROM メモリ編集:</strong> RAM や ROM
+                を選択してインスペクタ（または右クリック）の「メモリ HEX
+                編集」を開くと、アドレス幅・データ幅や各番地の値を直接編集できます。
+              </li>
+              <li>
+                <strong>バス整理・演算・順序回路の便利機能:</strong> <code>TUNNEL</code>
+                （同名ネットの無線接続）、<code>SPLITTER</code>（バス分割・結合）、
+                <code>BIT_EXT</code>（符号／ゼロ拡張）、<code>IFACE_BUNDLE</code>
+                （名前付き信号束）、<code>NUM_DISPLAY</code>（固定小数点 <code>Q</code>{' '}
+                表記対応）。また、比較器・乗算器は「符号あり (2 の補数)」に切替でき、FF / レジスタ /
+                カウンタ / シフトレジスタは
+                <strong>リセット極性（アクティブロー）・同期／非同期・非ゼロ初期値</strong>
+                をインスペクタで設定できます。
+              </li>
+              <li>
+                <strong>プロジェクト保存・読込・PWA:</strong>{' '}
+                編集内容はブラウザへ自動保存されるほか、上部バーから <code>.lcirc.json</code>{' '}
+                形式で保存・読込、別プロジェクトのモジュール取り込みができます。ブラウザの「ホーム画面に追加
+                / アプリをインストール」でオフライン利用にも対応しています。
+              </li>
+            </ul>
+          </section>
+
+          {/* 6. タッチ操作（スマホ・タブレット） */}
+          <section
+            className="help-section"
+            ref={(el) => {
+              sectionRefs.current['touch'] = el;
+            }}
+          >
+            <h3 className="help-section-title">6. タッチ操作（スマートフォン・タブレット）</h3>
+            <ul className="help-list">
+              <li>
+                <strong>移動・ズーム:</strong> 1 本指ドラッグで慣性付きキャンバス移動、2
+                本指ピンチで拡大縮小。左右サイドバーはヘッダの開閉ボタンで収納できます。
+              </li>
+              <li>
+                <strong>パーツ配置:</strong> 左パレットからキャンバスへ{' '}
+                <strong>ドラッグ＆ドロップ</strong>
+                （右方向スワイプ／長押しドラッグ）するとサイドバーが自動で閉じて配置、
+                <strong>タップ</strong> するとパレットを開いたまま連続配置できます。
+              </li>
+              <li>
+                <strong>移動・メニュー・配線編集:</strong> パーツは{' '}
+                <strong>長押し（約 0.3 秒）→ そのままドラッグで移動</strong>
+                、動かさず離すと右クリック相当のメニューが表示されます。配線は端子タップで接続でき、既存配線のタップまたは長押しドラッグで経路編集できます。
+              </li>
+              <li>
+                <strong>ライブ中身ポップアップ:</strong> サブモジュールの{' '}
+                <strong>ダブルタップ</strong>
+                （分離実行中は長押し）で展開。上部の移動グリップでドラッグ移動、右下ハンドルでサイズ変更、パンくずリストは横スクロールに対応しています。
+              </li>
+            </ul>
+          </section>
+
+          {/* 7. HDL 連携（低優先度・オプション） */}
+          <section
+            className="help-section help-section-optional"
+            ref={(el) => {
+              sectionRefs.current['hdl'] = el;
+            }}
+          >
+            <h3 className="help-section-title">
+              7. HDL 連携・ネットリスト出力 <span className="help-badge">オプション</span>
+            </h3>
+            <ul className="help-list">
+              <li>
+                <strong>Verilog / SystemVerilog インポート ＆ 新規 HDL:</strong>{' '}
+                上部バーの「HDL読込」から 1 つまたは複数の <code>.v</code> / <code>.sv</code>{' '}
+                ファイルをまとめて読み込み、論理合成・自動配置配線して回路図化できます。「新規HDL」から直接コードを記述してモジュールを作成することも可能です（HDL
+                付きモジュールのタブはシアン色で区別され、ドッキング HDL
+                エディタで構文診断・再論理合成ができます）。
+              </li>
+              <li>
+                <strong>ネットリスト エクスポート:</strong> 上部バーの「ネットリスト」から{' '}
+                <strong>
+                  Verilog-2001 (<code>.v</code>)
+                </strong>
+                （Xilinx ISE 14.7 互換・階層出力・順序回路やメモリ対応）、
+                <strong>
+                  構造化 JSON (<code>.netlist.json</code>)
+                </strong>
+                、
+                <strong>
+                  Graphviz DOT (<code>.dot</code>)
+                </strong>{' '}
+                を書き出せます。
+              </li>
+            </ul>
+          </section>
+        </div>
+
+        <div className="modal-footer">
+          <button className="pill-btn" onClick={onClose}>
+            閉じる
+          </button>
         </div>
       </div>
     </div>

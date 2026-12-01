@@ -291,7 +291,11 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button className="icon-btn" onClick={onLoadSample} title="サンプルプロジェクトを復元">
             <Sparkles size={15} />
           </button>
-          <button className="icon-btn" onClick={onOpenShortcuts} title="ショートカット一覧 (?)">
+          <button
+            className="icon-btn"
+            onClick={onOpenShortcuts}
+            title="操作ガイド・ショートカット一覧 (?)"
+          >
             <HelpCircle size={15} />
           </button>
 
