@@ -32,6 +32,7 @@ import { RuntimeInputOverride } from '../core/simulator';
 import {
   CircuitDocument,
   GateInstance,
+  PinDef,
   Point,
   ProjectDocument,
   SimulationSnapshot,
@@ -175,6 +176,40 @@ function roundRect(
   ctx.lineTo(x, y + r);
   ctx.quadraticCurveTo(x, y, x + r, y);
   ctx.closePath();
+}
+
+/**
+ * Resolve the effective display value and X-cause for a single pin terminal.
+ * Output pins keep their own driven signal when driving Hi-Z (e.g. disabled TRIBUF with EN=LOW)
+ * or whenever the connected net is not oscillating, so a disabled tristate buffer always shows
+ * Hi-Z blue regardless of what the shared bus is doing.
+ */
+export function resolvePinDisplayState(
+  pin: PinDef,
+  pk: string,
+  snapshot: SimulationSnapshot | null,
+): {
+  val: LogicValue | undefined;
+  xCause: XCause | undefined;
+  drivenVal: LogicValue | undefined;
+  netVal: LogicValue | undefined;
+  netCause: XCause | undefined;
+  isHiZDriver: boolean;
+  isConflictDriver: boolean;
+} {
+  const drivenVal = pin.dir === 'out' ? snapshot?.pinDrivenValues?.[pk] : undefined;
+  const netVal = snapshot?.pinValues[pk];
+  const netCause = snapshot?.pinXCauses?.[pk];
+  const isHiZDriver = Boolean(drivenVal && dominantState(drivenVal) === BIT_Z);
+  const isConflictDriver = Boolean(drivenVal && netCause === 'conflict');
+  const useOwnDriven = Boolean(drivenVal && (isHiZDriver || netCause !== 'oscillation'));
+  const val = useOwnDriven ? drivenVal : netVal ? fitValueWidth(netVal, pin.bitWidth) : undefined;
+  const xCause = useOwnDriven
+    ? netCause === 'stub' && drivenVal && dominantState(drivenVal) === BIT_X
+      ? 'stub'
+      : undefined
+    : netCause;
+  return { val, xCause, drivenVal, netVal, netCause, isHiZDriver, isConflictDriver };
 }
 
 export function renderCanvas(
@@ -927,22 +962,7 @@ function drawGate(
   for (const pin of pins) {
     const pos = getPinWorldPos(gate, pin);
     const pk = `${gate.id}:${pin.id}`;
-    // Output pins keep their own driven color (except when oscillating) so width mismatches,
-    // disabled TRIBUFs, or bus conflicts never miscolor the driver's own terminal.
-    const drivenVal = pin.dir === 'out' ? snapshot?.pinDrivenValues?.[pk] : undefined;
-    const netVal = snapshot?.pinValues[pk];
-    const netCause = snapshot?.pinXCauses?.[pk];
-    const useOwnDriven = Boolean(drivenVal && netCause !== 'oscillation');
-    const pVal = useOwnDriven
-      ? drivenVal
-      : netVal
-        ? fitValueWidth(netVal, pin.bitWidth)
-        : undefined;
-    const pCause = useOwnDriven
-      ? netCause === 'stub' && drivenVal && dominantState(drivenVal) === BIT_X
-        ? 'stub'
-        : undefined
-      : netCause;
+    const { val: pVal, xCause: pCause } = resolvePinDisplayState(pin, pk, snapshot);
     const pSig = signalColor(pVal, showSignals, pCause);
     const isPinHovered =
       !isNested && state.hoveredPin?.gate.id === gate.id && state.hoveredPin?.pin.id === pin.id;
@@ -1954,28 +1974,20 @@ function drawPinTooltip(
   zoom: number,
 ) {
   const pk = `${hit.gate.id}:${hit.pin.id}`;
-  const drivenVal = hit.pin.dir === 'out' ? snapshot?.pinDrivenValues?.[pk] : undefined;
-  const netVal = snapshot?.pinValues[pk];
-  const netCause = snapshot?.pinXCauses?.[pk];
-  const isHiZDriver = Boolean(drivenVal && dominantState(drivenVal) === BIT_Z);
-  const isConflictDriver = Boolean(drivenVal && netCause === 'conflict');
-  const useOwnDriven = Boolean(drivenVal && netCause !== 'oscillation');
-  const val = useOwnDriven
-    ? drivenVal
-    : netVal
-      ? fitValueWidth(netVal, hit.pin.bitWidth)
-      : undefined;
-  const xCause = useOwnDriven
-    ? netCause === 'stub' && drivenVal && dominantState(drivenVal) === BIT_X
-      ? 'stub'
-      : undefined
-    : netCause;
+  const { val, xCause, netVal, netCause, isHiZDriver, isConflictDriver } = resolvePinDisplayState(
+    hit.pin,
+    pk,
+    snapshot,
+  );
 
   let valStr = 'PAUSED';
   if (simActive && val) {
     const ownStr = formatValue(val, val.width > 1 ? 'hex' : 'bin');
     if (isHiZDriver && netVal && dominantState(netVal) !== BIT_Z) {
-      valStr = `Z (バス: ${formatValue(netVal, netVal.width > 1 ? 'hex' : 'bin')})`;
+      const busVal = formatValue(netVal, netVal.width > 1 ? 'hex' : 'bin');
+      const busSuffix =
+        netCause && dominantState(netVal) === BIT_X ? ` [${X_CAUSE_LABELS[netCause]}]` : '';
+      valStr = `Z (バス: ${busVal}${busSuffix})`;
     } else if (isConflictDriver) {
       valStr = `${ownStr} (配線: X [${X_CAUSE_LABELS.conflict}])`;
     } else if (xCause && dominantState(val) === BIT_X) {

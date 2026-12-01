@@ -99,6 +99,13 @@ class UnionFind {
   }
 }
 
+interface CombinationalScc {
+  gates: GateInstance[];
+  isCyclic: boolean;
+  /** Nets whose last topological driving SCC is this SCC */
+  ownedNets: string[];
+}
+
 interface NetGraph {
   pinToNet: Map<string, string>;
   wireToNet: Map<string, string>;
@@ -108,6 +115,147 @@ interface NetGraph {
   /** Stable signature per driven net (sorted output pin keys) for persisting gate-level latch states */
   netSig: Map<string, string>;
   gatePins: Map<string, PinDef[]>;
+  /** Topologically ordered strongly connected components of the combinational gate graph */
+  sccs: CombinationalScc[];
+}
+
+/** True if input `pinId` of `gate` can affect its combinational outputs in the same tick */
+function isCombinationalInputPin(gate: GateInstance, pinId: string): boolean {
+  switch (gate.type) {
+    case 'D_FF':
+    case 'JK_FF':
+    case 'T_FF':
+      return !gate.props.syncReset && pinId === 'rst';
+    case 'REGISTER':
+    case 'COUNTER':
+    case 'SHIFT_REG':
+      return !gate.props.syncReset && pinId === 'clr';
+    case 'RAM':
+      return pinId === 'addr' || pinId === 'oe';
+    default:
+      return true;
+  }
+}
+
+/** Compute topologically ordered SCCs (Tarjan, iterative to avoid stack overflow on large graphs) */
+function computeCombinationalSccs(
+  gates: GateInstance[],
+  netPins: Map<string, { gateId: string; pin: PinDef }[]>,
+  netWidth: Map<string, number>,
+): CombinationalScc[] {
+  const n = gates.length;
+  if (n === 0) return [];
+
+  const gateIdxById = new Map<string, number>();
+  for (let i = 0; i < n; i++) gateIdxById.set(gates[i].id, i);
+
+  const adjSets: Set<number>[] = Array.from({ length: n }, () => new Set<number>());
+  const hasSelfLoop: boolean[] = Array.from({ length: n }, () => false);
+  const netDrivers = new Map<string, number[]>();
+
+  for (const [netId, pins] of netPins.entries()) {
+    const drivers: number[] = [];
+    const combReaders: number[] = [];
+    for (const p of pins) {
+      const idx = gateIdxById.get(p.gateId);
+      if (idx === undefined) continue;
+      if (p.pin.dir === 'out') {
+        drivers.push(idx);
+      } else if (p.pin.dir === 'in' && isCombinationalInputPin(gates[idx], p.pin.id)) {
+        combReaders.push(idx);
+      }
+    }
+    if (drivers.length > 0) {
+      netDrivers.set(netId, drivers);
+      for (const d of drivers) {
+        for (const r of combReaders) {
+          if (d === r) {
+            hasSelfLoop[d] = true;
+          } else {
+            adjSets[d].add(r);
+          }
+        }
+      }
+    }
+  }
+
+  const adj: number[][] = adjSets.map((s) => Array.from(s));
+  const index: number[] = Array.from({ length: n }, () => -1);
+  const lowlink: number[] = Array.from({ length: n }, () => 0);
+  const onStack: boolean[] = Array.from({ length: n }, () => false);
+  const tarjanStack: number[] = [];
+  const rawSccs: number[][] = [];
+  let nextIndex = 0;
+
+  // Iterative Tarjan DFS
+  for (let start = 0; start < n; start++) {
+    if (index[start] !== -1) continue;
+    const callStack: { v: number; edgeIdx: number }[] = [{ v: start, edgeIdx: 0 }];
+    index[start] = lowlink[start] = nextIndex++;
+    tarjanStack.push(start);
+    onStack[start] = true;
+
+    while (callStack.length > 0) {
+      const frame = callStack[callStack.length - 1];
+      const v = frame.v;
+      const neighbors = adj[v];
+      if (frame.edgeIdx < neighbors.length) {
+        const w = neighbors[frame.edgeIdx++];
+        if (index[w] === -1) {
+          index[w] = lowlink[w] = nextIndex++;
+          tarjanStack.push(w);
+          onStack[w] = true;
+          callStack.push({ v: w, edgeIdx: 0 });
+        } else if (onStack[w]) {
+          if (index[w] < lowlink[v]) lowlink[v] = index[w];
+        }
+      } else {
+        callStack.pop();
+        if (callStack.length > 0) {
+          const parent = callStack[callStack.length - 1].v;
+          if (lowlink[v] < lowlink[parent]) lowlink[parent] = lowlink[v];
+        }
+        if (lowlink[v] === index[v]) {
+          const comp: number[] = [];
+          while (tarjanStack.length > 0) {
+            const w = tarjanStack.pop()!;
+            onStack[w] = false;
+            comp.push(w);
+            if (w === v) break;
+          }
+          comp.sort((a, b) => a - b);
+          rawSccs.push(comp);
+        }
+      }
+    }
+  }
+
+  // Tarjan emits SCCs in reverse topological order; reverse to get sources -> sinks
+  rawSccs.reverse();
+
+  const gateToScc: number[] = Array.from({ length: n }, () => 0);
+  const sccs: CombinationalScc[] = rawSccs.map((comp, sccIdx) => {
+    for (const gi of comp) gateToScc[gi] = sccIdx;
+    return {
+      gates: comp.map((gi) => gates[gi]),
+      isCyclic: comp.length > 1 || hasSelfLoop[comp[0]],
+      ownedNets: [],
+    };
+  });
+
+  // Assign each driven net to its last topological driving SCC so multi-driver nets
+  // are resolved only once all upstream driving SCCs have produced their values.
+  for (const netId of netWidth.keys()) {
+    const drivers = netDrivers.get(netId);
+    if (!drivers || drivers.length === 0) continue;
+    let lastScc = 0;
+    for (const d of drivers) {
+      if (gateToScc[d] > lastScc) lastScc = gateToScc[d];
+    }
+    sccs[lastScc].ownedNets.push(netId);
+  }
+
+  return sccs;
 }
 
 /** Build connectivity graph from wires, pin positions, T-junctions, wire net labels, and tunnels */
@@ -241,7 +389,9 @@ function buildNetGraph(circuit: CircuitDocument, project: ProjectDocument): NetG
     }
   }
 
-  return { pinToNet, wireToNet, netLabelToNet, netPins, netWidth, netSig, gatePins };
+  const sccs = computeCombinationalSccs(circuit.gates, netPins, netWidth);
+
+  return { pinToNet, wireToNet, netLabelToNet, netPins, netWidth, netSig, gatePins, sccs };
 }
 
 export interface RuntimeInputOverride {
@@ -348,8 +498,7 @@ export function simulateCompiledCircuit(
     };
   const readPin = makeReadPin(netValues);
 
-  // Track pending sequential updates to commit at end of stabilization (or immediately on rising edge)
-  const pendingClockEdges = new Map<string, boolean>();
+  // Track pending sequential updates to commit at end of stabilization
   const pendingNextReg = new Map<string, LogicValue>();
   const pendingRamWrites: { gateId: string; addr: number; data: number; size: number }[] = [];
 
@@ -387,13 +536,14 @@ export function simulateCompiledCircuit(
     }
   }
 
-  let iterations = 0;
+  let iterations = graph.sccs.length > 0 ? 1 : 0;
   let oscillating = false;
-  let lastNetDriverCounts = new Map<string, number>();
 
   /**
-   * Evaluate a single gate against `readPinFn`, pushing outputs to `drivePinFn`.
-   * When `recordSideEffects` is false (used by the read-only propagated-X loop reset probe),
+   * Evaluate a single gate's combinational outputs against `readPinFn`, pushing outputs to `drivePinFn`.
+   * Clocked rising-edge sampling (D_FF/JK_FF/T_FF/REGISTER/COUNTER/SHIFT_REG/RAM writes) is performed
+   * once after all combinational SCCs have settled so SCC topological ordering is cycle-free across FFs.
+   * When `recordSideEffects` is false (used by the read-only cycle-breaking probe),
    * sequential state, pending writes, and snapshot maps are never mutated.
    */
   const evaluateGate = (
@@ -401,8 +551,8 @@ export function simulateCompiledCircuit(
     readPinFn: (gateId: string, pinId: string, width: number) => LogicValue,
     drivePinFn: (gateId: string, pinId: string, val: LogicValue) => void,
     recordSideEffects: boolean,
-    netStubDriven: Set<string>,
-    netOscSubDriven: Set<string>,
+    pinStubDriven: Set<string>,
+    pinOscSubDriven: Set<string>,
   ) => {
     const p = gate.props;
     const bw = Math.max(1, p.bitWidth ?? 1);
@@ -779,80 +929,13 @@ export function simulateCompiledCircuit(
           gate.type === 'REGISTER' || gate.type === 'COUNTER' || gate.type === 'SHIFT_REG'
             ? 'clr'
             : 'rst';
-        const rst = readPinFn(gate.id, rstPin, 1).bits[0];
-        const rstActive = gate.props.resetActiveLow ? rst === BIT_0 : rst === BIT_1;
         const isSyncReset = Boolean(gate.props.syncReset);
-        const clk = readPinFn(gate.id, 'clk', 1).bits[0];
-        const prevClk = seqState.prevClock[gate.id] ?? BIT_0;
-        const rising = prevClk === BIT_0 && clk === BIT_1;
-
         let qOut = qCur;
-        if (!isSyncReset && rstActive) {
-          qOut = resetVal;
-          if (recordSideEffects) pendingNextReg.set(gate.id, qOut);
-        } else if (rising && recordSideEffects) {
-          pendingClockEdges.set(gate.id, true);
-          if (isSyncReset && rstActive) {
-            pendingNextReg.set(gate.id, resetVal);
-          } else if (gate.type === 'D_FF' || gate.type === 'REGISTER') {
-            const hasEn = gate.props.hasEnable !== false;
-            const enRaw = hasEn ? readPinFn(gate.id, 'en', 1).bits[0] : BIT_1;
-            const en = enRaw === BIT_Z ? BIT_1 : enRaw;
-            if (en === BIT_1) {
-              const d = readPinFn(gate.id, 'd', bw);
-              pendingNextReg.set(gate.id, vecUnary(d, bitBuf));
-            }
-          } else if (gate.type === 'JK_FF') {
-            const j = readPinFn(gate.id, 'j', 1).bits[0];
-            const k = readPinFn(gate.id, 'k', 1).bits[0];
-            const cur = qCur.bits[0];
-            let nextBit: Bit = cur;
-            if (j === BIT_0 && k === BIT_0) nextBit = cur;
-            else if (j === BIT_0 && k === BIT_1) nextBit = BIT_0;
-            else if (j === BIT_1 && k === BIT_0) nextBit = BIT_1;
-            else if (j === BIT_1 && k === BIT_1) nextBit = bitNot(cur);
-            else nextBit = BIT_X;
-            pendingNextReg.set(gate.id, { width: 1, bits: [nextBit] });
-          } else if (gate.type === 'T_FF') {
-            const t = readPinFn(gate.id, 't', 1).bits[0];
-            const cur = qCur.bits[0];
-            let nextBit: Bit = cur;
-            if (t === BIT_1) nextBit = bitNot(cur);
-            else if (t === BIT_X) nextBit = BIT_X;
-            pendingNextReg.set(gate.id, { width: 1, bits: [nextBit] });
-          } else if (gate.type === 'COUNTER') {
-            const enRaw = readPinFn(gate.id, 'en', 1).bits[0];
-            const en = enRaw === BIT_Z ? BIT_1 : enRaw;
-            if (en === BIT_1) {
-              const curU = toUnsignedInt(qCur);
-              const maxMask = (1 << bw) - 1;
-              const nextU = curU === null ? 0 : (curU + 1) & maxMask;
-              pendingNextReg.set(gate.id, fromInt(nextU, bw));
-            }
-          } else if (gate.type === 'SHIFT_REG') {
-            const enRaw = readPinFn(gate.id, 'en', 1).bits[0];
-            const en = enRaw === BIT_Z ? BIT_1 : enRaw;
-            if (en === BIT_1) {
-              const ldRaw = readPinFn(gate.id, 'load', 1).bits[0];
-              const ld = ldRaw === BIT_Z ? BIT_0 : ldRaw;
-              if (ld === BIT_1) {
-                const d = readPinFn(gate.id, 'd', bw);
-                pendingNextReg.set(gate.id, vecUnary(d, bitBuf));
-              } else {
-                const sinRaw = readPinFn(gate.id, 'sin', 1).bits[0];
-                const sinBit = sinRaw === BIT_Z ? BIT_0 : bitBuf(sinRaw);
-                const dir = gate.props.shiftDir ?? 'right';
-                const nextBits: Bit[] = [];
-                if (dir === 'left') {
-                  nextBits.push(sinBit);
-                  for (let i = 1; i < bw; i++) nextBits.push(bitBuf(qCur.bits[i - 1]));
-                } else {
-                  for (let i = 0; i < bw - 1; i++) nextBits.push(bitBuf(qCur.bits[i + 1]));
-                  nextBits.push(sinBit);
-                }
-                pendingNextReg.set(gate.id, { width: bw, bits: nextBits });
-              }
-            }
+        if (!isSyncReset) {
+          const rst = readPinFn(gate.id, rstPin, 1).bits[0];
+          const rstActive = gate.props.resetActiveLow ? rst === BIT_0 : rst === BIT_1;
+          if (rstActive) {
+            qOut = resetVal;
           }
         }
 
@@ -882,22 +965,6 @@ export function simulateCompiledCircuit(
         const addr = toUnsignedInt(addrVal);
         const oeRaw = readPinFn(gate.id, 'oe', 1).bits[0];
         const oe = oeRaw === BIT_Z ? BIT_1 : oeRaw;
-        const we = readPinFn(gate.id, 'we', 1).bits[0];
-        const clk = readPinFn(gate.id, 'clk', 1).bits[0];
-        const prevClk = seqState.prevClock[gate.id] ?? BIT_0;
-
-        if (
-          recordSideEffects &&
-          prevClk === BIT_0 &&
-          clk === BIT_1 &&
-          we === BIT_1 &&
-          addr !== null
-        ) {
-          const din = toUnsignedInt(readPinFn(gate.id, 'din', db));
-          if (din !== null) {
-            pendingRamWrites.push({ gateId: gate.id, addr: addr % size, data: din, size });
-          }
-        }
 
         if (oe === BIT_0) {
           drivePinFn(gate.id, 'dout', makeUniform(BIT_Z, db));
@@ -937,9 +1004,10 @@ export function simulateCompiledCircuit(
           const pins = graph.gatePins.get(gate.id) ?? [];
           for (const pin of pins) {
             if (pin.dir === 'out') {
+              const pk = pinKey(gate.id, pin.id);
               drivePinFn(gate.id, pin.id, makeUniform(BIT_X, pin.bitWidth));
-              const nid = graph.pinToNet.get(pinKey(gate.id, pin.id));
-              if (nid) netStubDriven.add(nid);
+              pinStubDriven.add(pk);
+              pinOscSubDriven.delete(pk);
             }
           }
           break;
@@ -969,12 +1037,15 @@ export function simulateCompiledCircuit(
         // Read MODULE_OUT pins from subcircuit snapshot
         for (const pin of pins) {
           if (pin.dir === 'out') {
+            const pk = pinKey(gate.id, pin.id);
             const childPinKey = pinKey(pin.id, 'in');
             const outVal = snap.pinValues[childPinKey] ?? makeUniform(BIT_Z, pin.bitWidth);
             drivePinFn(gate.id, pin.id, fitValueWidth(outVal, pin.bitWidth));
+            pinStubDriven.delete(pk);
             if (snap.pinXCauses?.[childPinKey] === 'oscillation') {
-              const nid = graph.pinToNet.get(pinKey(gate.id, pin.id));
-              if (nid) netOscSubDriven.add(nid);
+              pinOscSubDriven.add(pk);
+            } else {
+              pinOscSubDriven.delete(pk);
             }
           }
         }
@@ -983,153 +1054,199 @@ export function simulateCompiledCircuit(
     }
   };
 
-  // Combinational fixed-point loop
-  for (let iter = 0; iter < MAX_DELTA_ITERATIONS; iter++) {
-    iterations = iter + 1;
-    const netDrivers = new Map<string, LogicValue[]>();
-    const netStubDriven = new Set<string>();
-    const netOscSubDriven = new Set<string>();
+  // Per-net driver table (netId -> Map<driverPinKey, LogicValue>) preserved across topological SCCs
+  const netDriverValues = new Map<string, Map<string, LogicValue>>();
+  const pinStubDriven = new Set<string>();
+  const pinOscSubDriven = new Set<string>();
 
-    const drivePin = (gateId: string, pinId: string, val: LogicValue) => {
-      const pk = pinKey(gateId, pinId);
-      pinDrivenValues[pk] = val;
-      const netId = graph.pinToNet.get(pk);
-      if (!netId) return;
-      let list = netDrivers.get(netId);
-      if (!list) {
-        list = [];
-        netDrivers.set(netId, list);
+  const drivePin = (gateId: string, pinId: string, val: LogicValue) => {
+    const pk = pinKey(gateId, pinId);
+    pinDrivenValues[pk] = val;
+    const netId = graph.pinToNet.get(pk);
+    if (!netId) return;
+    let map = netDriverValues.get(netId);
+    if (!map) {
+      map = new Map<string, LogicValue>();
+      netDriverValues.set(netId, map);
+    }
+    map.set(pk, val);
+  };
+
+  const resolveOwnedNet = (netId: string): { changed: boolean; isOscSub: boolean } => {
+    const w = graph.netWidth.get(netId) ?? 1;
+    const driverMap = netDriverValues.get(netId);
+    const drivers: LogicValue[] = [];
+    let hasOscSub = false;
+    let hasStub = false;
+    if (driverMap) {
+      for (const [pk, val] of driverMap.entries()) {
+        drivers.push(val);
+        if (pinOscSubDriven.has(pk)) hasOscSub = true;
+        if (pinStubDriven.has(pk)) hasStub = true;
       }
-      list.push(val);
-    };
+    }
+    const nextVal = resolveValues(drivers, w);
+    const prevVal = netValues.get(netId);
+    const changed = !valuesEqual(prevVal, nextVal);
+    if (changed) {
+      netValues.set(netId, nextVal);
+    }
+    if (nextVal.bits.includes(BIT_X)) {
+      if (hasBusContention(drivers, w)) {
+        netXCauses.set(netId, 'conflict');
+      } else if (hasOscSub) {
+        netXCauses.set(netId, 'oscillation');
+      } else if (hasStub) {
+        netXCauses.set(netId, 'stub');
+      } else {
+        netXCauses.set(netId, 'unknown');
+      }
+    } else {
+      netXCauses.delete(netId);
+    }
+    return { changed, isOscSub: hasOscSub };
+  };
 
-    for (const gate of circuit.gates) {
-      evaluateGate(gate, readPin, drivePin, true, netStubDriven, netOscSubDriven);
+  const allowBistableReset = Boolean(seqState.resetUnknownLoops && commitSequential);
+
+  // Evaluate SCCs in exact topological order:
+  // - Acyclic upstream logic (e.g. CLK -> ~CLK inverter, forward transmission gates) settles in 1 pass
+  //   before downstream cyclic feedback latches run, eliminating 1-delta skew glitches/false oscillations.
+  // - Each cyclic SCC iterates locally to a fixed point; any remaining 'unknown' X nets or unconverged
+  //   transient cycles are analyzed via a 2-step cycle-breaking probe (open-loop clamp -> free-running)
+  //   that cleanly distinguishes true oscillators from bistable latches and uniquely determined loops.
+  for (const scc of graph.sccs) {
+    if (!scc.isCyclic) {
+      for (const gate of scc.gates) {
+        evaluateGate(gate, readPin, drivePin, true, pinStubDriven, pinOscSubDriven);
+      }
+      for (const netId of scc.ownedNets) {
+        resolveOwnedNet(netId);
+      }
+      continue;
     }
 
-    // Resolve all nets from collected drivers & classify X causes
-    let changed = false;
-    const changedNets = new Set<string>();
-    lastNetDriverCounts = new Map<string, number>();
-    for (const [netId, w] of graph.netWidth.entries()) {
-      const drivers = netDrivers.get(netId) ?? [];
-      lastNetDriverCounts.set(netId, drivers.length);
-      const nextVal = resolveValues(drivers, w);
-      const prevVal = netValues.get(netId);
-      if (!valuesEqual(prevVal, nextVal)) {
-        netValues.set(netId, nextVal);
-        changedNets.add(netId);
-        changed = true;
+    let unconverged = false;
+    let lastChangedNets = new Set<string>();
+    for (let iter = 0; iter < MAX_DELTA_ITERATIONS; iter++) {
+      if (iter + 1 > iterations) iterations = iter + 1;
+      for (const gate of scc.gates) {
+        evaluateGate(gate, readPin, drivePin, true, pinStubDriven, pinOscSubDriven);
       }
-      if (nextVal.bits.includes(BIT_X)) {
-        if (hasBusContention(drivers, w)) {
-          netXCauses.set(netId, 'conflict');
-        } else if (netOscSubDriven.has(netId)) {
+      let changed = false;
+      const changedNets = new Set<string>();
+      for (const netId of scc.ownedNets) {
+        if (resolveOwnedNet(netId).changed) {
+          changedNets.add(netId);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+      if (iter === MAX_DELTA_ITERATIONS - 1) {
+        unconverged = true;
+        lastChangedNets = changedNets;
+      }
+    }
+
+    if (unconverged) {
+      if (options.skipUnknownLoopProbe) {
+        oscillating = true;
+        for (const netId of lastChangedNets) {
+          const w = graph.netWidth.get(netId) ?? 1;
+          netValues.set(netId, makeUniform(BIT_X, w));
           netXCauses.set(netId, 'oscillation');
-        } else if (netStubDriven.has(netId)) {
-          netXCauses.set(netId, 'stub');
+        }
+        continue;
+      }
+      // Mark unconverged nets as candidate 'unknown' X so the cycle-breaking probe below tests
+      // whether this SCC genuinely has no stable fixed point (true oscillator) vs. a bistable latch
+      // with a circulating synchronous glitch.
+      for (const netId of lastChangedNets) {
+        const w = graph.netWidth.get(netId) ?? 1;
+        const driverMap = netDriverValues.get(netId);
+        let hasOscSub = false;
+        if (driverMap) {
+          for (const pk of driverMap.keys()) {
+            if (pinOscSubDriven.has(pk)) hasOscSub = true;
+          }
+        }
+        netValues.set(netId, makeUniform(BIT_X, w));
+        if (hasOscSub) {
+          netXCauses.set(netId, 'oscillation');
+          oscillating = true;
         } else {
           netXCauses.set(netId, 'unknown');
         }
-      } else {
-        netXCauses.delete(netId);
       }
     }
 
-    if (!changed) break;
-    if (iter === MAX_DELTA_ITERATIONS - 1) {
-      oscillating = true;
-      // Mark every net still toggling on the final delta cycle as X ('oscillation') so UI flags instability
-      for (const netId of changedNets) {
-        const w = graph.netWidth.get(netId) ?? 1;
-        netValues.set(netId, makeUniform(BIT_X, w));
-        netXCauses.set(netId, 'oscillation');
+    if (options.skipUnknownLoopProbe) continue;
+
+    const probeTargets: string[] = [];
+    for (const netId of scc.ownedNets) {
+      if (netXCauses.get(netId) === 'unknown' && netValues.get(netId)?.bits.includes(BIT_X)) {
+        probeTargets.push(netId);
       }
     }
-  }
+    if (probeTargets.length === 0) continue;
 
-  // Propagated-X feedback loop reset probe:
-  // Strict 4-state evaluation traps combinational gate loops in X even when their logic value is uniquely
-  // determined (e.g., y = y ^ y, y = y & ~y, MUX loops) or genuinely oscillating (e.g., 1/3-NOT ring).
-  // Attempt resetting 'unknown'-X bits to 0 and to 1 via Gauss-Seidel relaxation (read-only on seqState):
-  //   - Both 0-reset & 1-reset converge to the exact same concrete bit -> adopt that uniquely determined bit!
-  //   - Either probe keeps toggling -> true combinational oscillation -> mark XCause = 'oscillation'!
-  //   - Both converge to different concrete bits -> bistable latch (stays X until pulsed, or breaks symmetry on manual reset).
-  if (!oscillating && !options.skipUnknownLoopProbe) {
-    const unknownNets: string[] = [];
-    for (const [netId, cause] of netXCauses.entries()) {
-      if (cause === 'unknown' && netValues.get(netId)?.bits.includes(BIT_X)) {
-        unknownNets.push(netId);
-      }
-    }
+    const ownedSet = new Set(scc.ownedNets);
+    const probePasses = Math.min(128, Math.max(MAX_PROBE_ITERATIONS, scc.gates.length * 3 + 4));
+    const watchWindow = Math.min(probePasses, Math.max(6, scc.gates.length + 2));
 
-    if (unknownNets.length > 0) {
-      const singleDriverNets = new Set<string>();
-      for (const [netId, count] of lastNetDriverCounts.entries()) {
-        if (count === 1) singleDriverNets.add(netId);
+    const runSccProbe = (seedBit: Bit) => {
+      const pVals = new Map<string, LogicValue>();
+      const pDriverVals = new Map<string, Map<string, LogicValue>>();
+      for (const nid of scc.ownedNets) {
+        const v = netValues.get(nid);
+        if (v) pVals.set(nid, v);
+        const existingDrivers = netDriverValues.get(nid);
+        pDriverVals.set(nid, existingDrivers ? new Map(existingDrivers) : new Map());
       }
 
-      const runGaussSeidelProbe = (seedBit: Bit) => {
-        const pVals = new Map<string, LogicValue>();
-        for (const [netId, val] of netValues.entries()) {
-          if (netXCauses.get(netId) === 'unknown' && val.bits.includes(BIT_X)) {
-            pVals.set(netId, {
-              width: val.width,
-              bits: val.bits.map((b) => (b === BIT_X ? seedBit : b)),
-            });
-          } else {
-            pVals.set(netId, val);
-          }
-        }
+      const pReadPin = (gateId: string, pinId: string, width: number): LogicValue => {
+        const netId = graph.pinToNet.get(pinKey(gateId, pinId));
+        if (!netId) return makeUniform(BIT_Z, width);
+        const val = pVals.get(netId) ?? netValues.get(netId);
+        if (!val) return makeUniform(BIT_Z, width);
+        return fitValueWidth(val, width);
+      };
 
-        const pReadPin = makeReadPin(pVals);
+      const dummyStub = new Set<string>();
+      const dummyOsc = new Set<string>();
+
+      const stepRelax = (clamped: Set<string>, maxPasses: number) => {
         let converged = false;
         const togglingNets = new Set<string>();
+        const watchStart = maxPasses - watchWindow;
 
-        for (let pass = 0; pass < MAX_PROBE_ITERATIONS; pass++) {
+        for (let pass = 0; pass < maxPasses; pass++) {
           let changed = false;
           const passChanged = new Set<string>();
-          const multiDrivers = new Map<string, LogicValue[]>();
-          const dummyStub = new Set<string>();
-          const dummyOsc = new Set<string>();
 
           const pDrivePin = (gateId: string, pinId: string, val: LogicValue) => {
-            const netId = graph.pinToNet.get(pinKey(gateId, pinId));
-            if (!netId) return;
-            if (singleDriverNets.has(netId)) {
-              const w = graph.netWidth.get(netId) ?? val.width;
-              const nextVal = fitValueWidth(val, w);
-              const prevVal = pVals.get(netId);
-              if (!valuesEqual(prevVal, nextVal)) {
-                pVals.set(netId, nextVal);
-                passChanged.add(netId);
-                changed = true;
-              }
-            } else {
-              let list = multiDrivers.get(netId);
-              if (!list) {
-                list = [];
-                multiDrivers.set(netId, list);
-              }
-              list.push(val);
+            const pk = pinKey(gateId, pinId);
+            const netId = graph.pinToNet.get(pk);
+            if (!netId || !ownedSet.has(netId)) return;
+            let dMap = pDriverVals.get(netId);
+            if (!dMap) {
+              dMap = new Map<string, LogicValue>();
+              pDriverVals.set(netId, dMap);
             }
-          };
-
-          for (const gate of circuit.gates) {
-            evaluateGate(gate, pReadPin, pDrivePin, false, dummyStub, dummyOsc);
-          }
-
-          // Resolve any multi-driver or 0-driver nets at the end of the Gauss-Seidel pass
-          for (const [netId, w] of graph.netWidth.entries()) {
-            if (singleDriverNets.has(netId)) continue;
-            const drivers = multiDrivers.get(netId) ?? [];
-            const nextVal = resolveValues(drivers, w);
+            dMap.set(pk, val);
+            if (clamped.has(netId)) return;
+            const w = graph.netWidth.get(netId) ?? val.width;
+            const nextVal = resolveValues(Array.from(dMap.values()), w);
             const prevVal = pVals.get(netId);
             if (!valuesEqual(prevVal, nextVal)) {
               pVals.set(netId, nextVal);
               passChanged.add(netId);
               changed = true;
             }
+          };
+
+          for (const gate of scc.gates) {
+            evaluateGate(gate, pReadPin, pDrivePin, false, dummyStub, dummyOsc);
           }
 
           if (!changed) {
@@ -1137,69 +1254,89 @@ export function simulateCompiledCircuit(
             togglingNets.clear();
             break;
           }
-          if (pass >= MAX_PROBE_ITERATIONS - 4) {
+          if (pass >= watchStart) {
             for (const nid of passChanged) togglingNets.add(nid);
           }
         }
-
-        return { values: pVals, converged, togglingNets };
+        return { converged, togglingNets };
       };
 
-      const probe0 = runGaussSeidelProbe(BIT_0);
-      const probe1 = runGaussSeidelProbe(BIT_1);
-      const allowBistableReset = Boolean(seqState.resetUnknownLoops && commitSequential);
-      let anyResolved = false;
-
-      for (const netId of unknownNets) {
-        if (probe0.togglingNets.has(netId) || probe1.togglingNets.has(netId)) {
-          oscillating = true;
-          netXCauses.set(netId, 'oscillation');
-          continue;
-        }
-        const cur = netValues.get(netId);
-        const v0 = probe0.values.get(netId);
-        const v1 = probe1.values.get(netId);
-        if (!cur || !v0 || !v1) continue;
-
-        let changedBits = false;
-        const nextBits = cur.bits.slice();
-        for (let b = 0; b < cur.width; b++) {
-          if (cur.bits[b] !== BIT_X) continue;
-          const b0 = v0.bits[b];
-          const b1 = v1.bits[b];
-          if (b0 === b1 && (b0 === BIT_0 || b0 === BIT_1)) {
-            nextBits[b] = b0;
-            changedBits = true;
-          } else if (
-            allowBistableReset &&
-            probe0.converged &&
-            probe1.converged &&
-            (b0 === BIT_0 || b0 === BIT_1)
-          ) {
-            nextBits[b] = b0;
-            changedBits = true;
-          }
-        }
-        if (changedBits) {
-          const nextVal: LogicValue = { width: cur.width, bits: nextBits };
-          netValues.set(netId, nextVal);
-          anyResolved = true;
-          if (!nextBits.includes(BIT_X)) {
-            netXCauses.delete(netId);
-          }
-        }
+      // Step 1: Cycle-breaking open-loop seeding.
+      // Clamp one still-X net at a time and propagate through the SCC so every feedback cycle
+      // reaches a self-consistent open-loop state regardless of gate ordering or multi-driver nets.
+      const clamped = new Set<string>();
+      const openLoopPasses = Math.min(48, Math.max(12, scc.gates.length + 2));
+      for (const nid of probeTargets) {
+        const cur = pVals.get(nid);
+        if (!cur || !cur.bits.includes(BIT_X)) continue;
+        clamped.add(nid);
+        pVals.set(nid, {
+          width: cur.width,
+          bits: cur.bits.map((b) => (b === BIT_X ? seedBit : b)),
+        });
+        stepRelax(clamped, openLoopPasses);
       }
 
-      // Refresh gateInternalValues / pendingNextReg / subSnapshots / pinDrivenValues once with the newly resolved net values
-      if (anyResolved && !oscillating) {
-        const netStubDriven = new Set<string>();
-        const netOscSubDriven = new Set<string>();
-        const recordDrive = (gateId: string, pinId: string, val: LogicValue) => {
-          pinDrivenValues[pinKey(gateId, pinId)] = val;
-        };
-        for (const gate of circuit.gates) {
-          evaluateGate(gate, readPin, recordDrive, true, netStubDriven, netOscSubDriven);
+      // Step 2: Unclamp all seeded nets and run free-running Gauss-Seidel relaxation.
+      // Bistable latches stay locked at their consistent fixed point (0 changes -> converged!),
+      // uniquely determined loops converge to the same bit for both seeds,
+      // and genuine oscillators keep toggling indefinitely.
+      const { converged, togglingNets } = stepRelax(new Set<string>(), probePasses);
+      return { values: pVals, converged, togglingNets };
+    };
+
+    const probe0 = runSccProbe(BIT_0);
+    const probe1 = runSccProbe(BIT_1);
+    let sccOscillating = false;
+    let anyResolved = false;
+
+    for (const netId of probeTargets) {
+      if (probe0.togglingNets.has(netId) || probe1.togglingNets.has(netId)) {
+        oscillating = true;
+        sccOscillating = true;
+        const w = graph.netWidth.get(netId) ?? 1;
+        netValues.set(netId, makeUniform(BIT_X, w));
+        netXCauses.set(netId, 'oscillation');
+        continue;
+      }
+      const cur = netValues.get(netId);
+      const v0 = probe0.values.get(netId);
+      const v1 = probe1.values.get(netId);
+      if (!cur || !v0 || !v1) continue;
+
+      let changedBits = false;
+      const nextBits = cur.bits.slice();
+      for (let b = 0; b < cur.width; b++) {
+        if (cur.bits[b] !== BIT_X) continue;
+        const b0 = v0.bits[b];
+        const b1 = v1.bits[b];
+        if (b0 === b1 && (b0 === BIT_0 || b0 === BIT_1)) {
+          nextBits[b] = b0;
+          changedBits = true;
+        } else if (
+          allowBistableReset &&
+          probe0.converged &&
+          probe1.converged &&
+          (b0 === BIT_0 || b0 === BIT_1)
+        ) {
+          nextBits[b] = b0;
+          changedBits = true;
         }
+      }
+      if (changedBits) {
+        const nextVal: LogicValue = { width: cur.width, bits: nextBits };
+        netValues.set(netId, nextVal);
+        anyResolved = true;
+        if (!nextBits.includes(BIT_X)) {
+          netXCauses.delete(netId);
+        }
+      }
+    }
+
+    // Refresh gateInternalValues / subSnapshots / pinDrivenValues / netDriverValues for this SCC
+    if (anyResolved && !sccOscillating) {
+      for (const gate of scc.gates) {
+        evaluateGate(gate, readPin, drivePin, true, pinStubDriven, pinOscSubDriven);
       }
     }
   }
@@ -1208,14 +1345,11 @@ export function simulateCompiledCircuit(
     seqState.resetUnknownLoops = false;
   }
 
-  // Persist settled net values so gate-level feedback latches (cross-coupled NOR/NAND, etc.) hold state
-  if (
-    !oscillating &&
-    !options.skipUnknownLoopProbe &&
-    (commitSequential || options.persistNetValues)
-  ) {
+  // Persist settled non-oscillating net values so gate-level feedback latches retain state across ticks
+  if (!options.skipUnknownLoopProbe && (commitSequential || options.persistNetValues)) {
     if (!seqState.prevNetValues) seqState.prevNetValues = {};
     for (const [netId, sig] of graph.netSig.entries()) {
+      if (netXCauses.get(netId) === 'oscillation') continue;
       const val = netValues.get(netId);
       if (!val || val.bits.every((b) => b === BIT_Z)) {
         delete seqState.prevNetValues[sig];
@@ -1225,8 +1359,116 @@ export function simulateCompiledCircuit(
     }
   }
 
-  // Commit sequential state transitions after combinational network settles
+  // Sample edge-triggered sequential inputs against the final settled combinational net values,
+  // then commit sequential state transitions.
   if (commitSequential) {
+    for (const gate of circuit.gates) {
+      const p = gate.props;
+      const bw = Math.max(1, p.bitWidth ?? 1);
+      if (
+        gate.type === 'D_FF' ||
+        gate.type === 'JK_FF' ||
+        gate.type === 'T_FF' ||
+        gate.type === 'REGISTER' ||
+        gate.type === 'COUNTER' ||
+        gate.type === 'SHIFT_REG'
+      ) {
+        const resetVal = getSeqResetValue(gate, bw);
+        const qCur = seqState.registers[gate.id] ?? resetVal;
+        const rstPin =
+          gate.type === 'REGISTER' || gate.type === 'COUNTER' || gate.type === 'SHIFT_REG'
+            ? 'clr'
+            : 'rst';
+        const rst = readPin(gate.id, rstPin, 1).bits[0];
+        const rstActive = p.resetActiveLow ? rst === BIT_0 : rst === BIT_1;
+        const isSyncReset = Boolean(p.syncReset);
+        const clk = readPin(gate.id, 'clk', 1).bits[0];
+        const prevClk = seqState.prevClock[gate.id] ?? BIT_0;
+        const rising = prevClk === BIT_0 && clk === BIT_1;
+
+        if (!isSyncReset && rstActive) {
+          pendingNextReg.set(gate.id, resetVal);
+        } else if (rising) {
+          if (isSyncReset && rstActive) {
+            pendingNextReg.set(gate.id, resetVal);
+          } else if (gate.type === 'D_FF' || gate.type === 'REGISTER') {
+            const hasEn = p.hasEnable !== false;
+            const enRaw = hasEn ? readPin(gate.id, 'en', 1).bits[0] : BIT_1;
+            const en = enRaw === BIT_Z ? BIT_1 : enRaw;
+            if (en === BIT_1) {
+              const d = readPin(gate.id, 'd', bw);
+              pendingNextReg.set(gate.id, vecUnary(d, bitBuf));
+            }
+          } else if (gate.type === 'JK_FF') {
+            const j = readPin(gate.id, 'j', 1).bits[0];
+            const k = readPin(gate.id, 'k', 1).bits[0];
+            const cur = qCur.bits[0];
+            let nextBit: Bit = cur;
+            if (j === BIT_0 && k === BIT_0) nextBit = cur;
+            else if (j === BIT_0 && k === BIT_1) nextBit = BIT_0;
+            else if (j === BIT_1 && k === BIT_0) nextBit = BIT_1;
+            else if (j === BIT_1 && k === BIT_1) nextBit = bitNot(cur);
+            else nextBit = BIT_X;
+            pendingNextReg.set(gate.id, { width: 1, bits: [nextBit] });
+          } else if (gate.type === 'T_FF') {
+            const t = readPin(gate.id, 't', 1).bits[0];
+            const cur = qCur.bits[0];
+            let nextBit: Bit = cur;
+            if (t === BIT_1) nextBit = bitNot(cur);
+            else if (t === BIT_X) nextBit = BIT_X;
+            pendingNextReg.set(gate.id, { width: 1, bits: [nextBit] });
+          } else if (gate.type === 'COUNTER') {
+            const enRaw = readPin(gate.id, 'en', 1).bits[0];
+            const en = enRaw === BIT_Z ? BIT_1 : enRaw;
+            if (en === BIT_1) {
+              const curU = toUnsignedInt(qCur);
+              const maxMask = (1 << bw) - 1;
+              const nextU = curU === null ? 0 : (curU + 1) & maxMask;
+              pendingNextReg.set(gate.id, fromInt(nextU, bw));
+            }
+          } else if (gate.type === 'SHIFT_REG') {
+            const enRaw = readPin(gate.id, 'en', 1).bits[0];
+            const en = enRaw === BIT_Z ? BIT_1 : enRaw;
+            if (en === BIT_1) {
+              const ldRaw = readPin(gate.id, 'load', 1).bits[0];
+              const ld = ldRaw === BIT_Z ? BIT_0 : ldRaw;
+              if (ld === BIT_1) {
+                const d = readPin(gate.id, 'd', bw);
+                pendingNextReg.set(gate.id, vecUnary(d, bitBuf));
+              } else {
+                const sinRaw = readPin(gate.id, 'sin', 1).bits[0];
+                const sinBit = sinRaw === BIT_Z ? BIT_0 : bitBuf(sinRaw);
+                const dir = p.shiftDir ?? 'right';
+                const nextBits: Bit[] = [];
+                if (dir === 'left') {
+                  nextBits.push(sinBit);
+                  for (let i = 1; i < bw; i++) nextBits.push(bitBuf(qCur.bits[i - 1]));
+                } else {
+                  for (let i = 0; i < bw - 1; i++) nextBits.push(bitBuf(qCur.bits[i + 1]));
+                  nextBits.push(sinBit);
+                }
+                pendingNextReg.set(gate.id, { width: bw, bits: nextBits });
+              }
+            }
+          }
+        }
+      } else if (gate.type === 'RAM') {
+        const ab = Math.max(1, Math.min(8, p.addrBits ?? 4));
+        const db = Math.max(1, Math.min(16, p.dataBits ?? 4));
+        const size = 1 << ab;
+        const addr = toUnsignedInt(readPin(gate.id, 'addr', ab));
+        const we = readPin(gate.id, 'we', 1).bits[0];
+        const clk = readPin(gate.id, 'clk', 1).bits[0];
+        const prevClk = seqState.prevClock[gate.id] ?? BIT_0;
+        if (prevClk === BIT_0 && clk === BIT_1 && we === BIT_1 && addr !== null) {
+          const din = toUnsignedInt(readPin(gate.id, 'din', db));
+          if (din !== null) {
+            pendingRamWrites.push({ gateId: gate.id, addr: addr % size, data: din, size });
+          }
+        }
+      }
+    }
+
     let anySequentialChanged = false;
     for (const [gateId, nextVal] of pendingNextReg.entries()) {
       if (!valuesEqual(seqState.registers[gateId], nextVal)) {

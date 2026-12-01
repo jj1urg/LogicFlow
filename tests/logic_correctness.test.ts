@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
+import { resolvePinDisplayState } from '../src/canvas/renderer';
+import { getGatePins } from '../src/core/catalog';
 import {
   BIT_0,
   BIT_1,
@@ -1267,5 +1269,294 @@ describe('Sequential, Memory, Tunnels & Oscillation Handling', () => {
     expect(formatValue(fromLiteral('0b1000', 4), 'hex', 4)).toBe('0x0.8'); // Q0.4 = 0.5
     expect(formatValue(makeUniform(BIT_Z, 4), 'hex', 2)).toBe('0xZ.Z');
     expect(formatValue(makeUniform(BIT_X, 4), 'hex', 2)).toBe('0xX.X');
+  });
+
+  it('simulates Master-Slave Transmission-Gate D-FF without false oscillation across all clock edges and gate orders', () => {
+    // Reproduces docs/assets/v0.24-r1.1_D_Transmission_Gate.png:
+    // D -> T1(~CLK) -> M_in -> INV1 -> M_out -> T3(CLK) -> S_in -> INV3 -> Q
+    //                    ^               |                   ^             |
+    //                    +-- T2(CLK) <- INV2                 +-- T4(~CLK) <- INV4
+    // CLK -> INV_CLK -> ~CLK
+    const makeDffCircuit = (reverseSlaveOrder: boolean): CircuitDocument => {
+      const slaveGates: GateInstance[] = [
+        {
+          id: 'inv3',
+          type: 'NOT',
+          x: 520,
+          y: 120,
+          rotation: 0,
+          label: 'INV3',
+          props: { bitWidth: 1 },
+        },
+        {
+          id: 'inv4',
+          type: 'NOT',
+          x: 520,
+          y: 40,
+          rotation: 180,
+          label: 'INV4',
+          props: { bitWidth: 1 },
+        },
+        {
+          id: 't4',
+          type: 'TRIBUF',
+          x: 440,
+          y: 40,
+          rotation: 180,
+          label: 'T4',
+          props: { bitWidth: 1 },
+        },
+      ];
+      if (reverseSlaveOrder) slaveGates.reverse();
+
+      return {
+        id: 'c_tg_dff',
+        name: 'TG_DFF',
+        gates: [
+          {
+            id: 'in_d',
+            type: 'MODULE_IN',
+            x: 0,
+            y: 120,
+            rotation: 0,
+            label: 'D',
+            props: { bitWidth: 1 },
+          },
+          {
+            id: 'in_clk',
+            type: 'MODULE_IN',
+            x: 0,
+            y: 220,
+            rotation: 0,
+            label: 'CLK',
+            props: { bitWidth: 1 },
+          },
+          {
+            id: 'inv_clk',
+            type: 'NOT',
+            x: 80,
+            y: 220,
+            rotation: 0,
+            label: 'INV_CLK',
+            props: { bitWidth: 1 },
+          },
+          {
+            id: 't1',
+            type: 'TRIBUF',
+            x: 140,
+            y: 120,
+            rotation: 0,
+            label: 'T1',
+            props: { bitWidth: 1 },
+          },
+          {
+            id: 'inv1',
+            type: 'NOT',
+            x: 260,
+            y: 120,
+            rotation: 0,
+            label: 'INV1',
+            props: { bitWidth: 1 },
+          },
+          {
+            id: 'inv2',
+            type: 'NOT',
+            x: 260,
+            y: 40,
+            rotation: 180,
+            label: 'INV2',
+            props: { bitWidth: 1 },
+          },
+          {
+            id: 't2',
+            type: 'TRIBUF',
+            x: 180,
+            y: 40,
+            rotation: 180,
+            label: 'T2',
+            props: { bitWidth: 1 },
+          },
+          {
+            id: 't3',
+            type: 'TRIBUF',
+            x: 380,
+            y: 120,
+            rotation: 0,
+            label: 'T3',
+            props: { bitWidth: 1 },
+          },
+          ...slaveGates,
+          {
+            id: 'out_q',
+            type: 'MODULE_OUT',
+            x: 640,
+            y: 120,
+            rotation: 0,
+            label: 'Q',
+            props: { bitWidth: 1 },
+          },
+        ],
+        wires: [
+          // Clock & inverted clock
+          wire('w_clk_inv', 'in_clk', 'out', 'inv_clk', 'in0'),
+          wire('w_clk_t2', 'in_clk', 'out', 't2', 'en'),
+          wire('w_clk_t3', 'in_clk', 'out', 't3', 'en'),
+          wire('w_nclk_t1', 'inv_clk', 'out', 't1', 'en'),
+          wire('w_nclk_t4', 'inv_clk', 'out', 't4', 'en'),
+          // Master stage
+          wire('w_d_t1', 'in_d', 'out', 't1', 'in0'),
+          wire('w_m_in1', 't1', 'out', 'inv1', 'in0'),
+          wire('w_m_in2', 't2', 'out', 'inv1', 'in0'),
+          wire('w_m_out1', 'inv1', 'out', 't3', 'in0'),
+          wire('w_m_out2', 'inv1', 'out', 'inv2', 'in0'),
+          wire('w_m_fb', 'inv2', 'out', 't2', 'in0'),
+          // Slave stage
+          wire('w_s_in1', 't3', 'out', 'inv3', 'in0'),
+          wire('w_s_in2', 't4', 'out', 'inv3', 'in0'),
+          wire('w_s_q1', 'inv3', 'out', 'out_q', 'in'),
+          wire('w_s_q2', 'inv3', 'out', 'inv4', 'in0'),
+          wire('w_s_fb', 'inv4', 'out', 't4', 'in0'),
+        ],
+      };
+    };
+
+    for (const reverseSlaveOrder of [false, true]) {
+      const circ = makeDffCircuit(reverseSlaveOrder);
+      const proj = makeProject(circ);
+      const seq = createEmptySequentialState();
+      const step = (d: number, clk: number) =>
+        simulateCircuit(circ, proj, seq, {
+          externalInputs: { in_d: fromInt(d, 1), in_clk: fromInt(clk, 1) },
+        });
+
+      // 1. Cold start D=0, CLK=0: Master tracks D=0, Slave is bistable ('unknown'), NEVER 'oscillation'!
+      const s0 = step(0, 0);
+      expect(s0.oscillating).toBe(false);
+      expect(s0.pinValues['inv1:out'].bits[0]).toBe(BIT_1); // M_out = ~D = 1
+      expect(s0.pinValues['out_q:in'].bits[0]).toBe(BIT_X);
+      expect(s0.pinXCauses?.['out_q:in']).toBe('unknown');
+      expect(s0.pinXCauses?.['t3:out']).toBe('unknown');
+      expect(s0.pinDrivenValues?.['t3:out']?.bits[0]).toBe(BIT_Z);
+
+      // 2. Rising edge CLK=1 with D=0 -> latches Q=0 cleanly!
+      const s1 = step(0, 1);
+      expect(s1.oscillating).toBe(false);
+      expect(s1.pinValues['out_q:in'].bits[0]).toBe(BIT_0);
+      expect(s1.pinDrivenValues?.['t4:out']?.bits[0]).toBe(BIT_Z);
+
+      // 3. Falling edge CLK=0 with D=1 -> Master samples D=1, Slave HOLDS Q=0 without glitch or oscillation!
+      const s2 = step(1, 0);
+      expect(s2.oscillating).toBe(false);
+      expect(s2.pinValues['inv1:out'].bits[0]).toBe(BIT_0); // M_out = ~1 = 0
+      expect(s2.pinValues['out_q:in'].bits[0]).toBe(BIT_0); // Q holds 0!
+      expect(s2.pinDrivenValues?.['t3:out']?.bits[0]).toBe(BIT_Z);
+
+      // 4. Rising edge CLK=1 with D=1 -> latches Q=1!
+      const s3 = step(1, 1);
+      expect(s3.oscillating).toBe(false);
+      expect(s3.pinValues['out_q:in'].bits[0]).toBe(BIT_1);
+
+      // 5. While CLK=1, changing D to 0 must NOT alter Q (Master holds previous value)
+      const s4 = step(0, 1);
+      expect(s4.oscillating).toBe(false);
+      expect(s4.pinValues['out_q:in'].bits[0]).toBe(BIT_1);
+
+      // 6. Falling edge CLK=0 with D=0 -> Master samples D=0, Slave HOLDS Q=1 cleanly!
+      const s5 = step(0, 0);
+      expect(s5.oscillating).toBe(false);
+      expect(s5.pinValues['out_q:in'].bits[0]).toBe(BIT_1);
+      expect(s5.pinDrivenValues?.['t3:out']?.bits[0]).toBe(BIT_Z);
+
+      // 7. Next rising edge CLK=1 -> captures D=0 into Q=0
+      const s6 = step(0, 1);
+      expect(s6.oscillating).toBe(false);
+      expect(s6.pinValues['out_q:in'].bits[0]).toBe(BIT_0);
+    }
+  });
+
+  it('distinguishes even bistable rings (any gate order) from odd ring oscillators and always renders disabled TRIBUF pin as Hi-Z blue', () => {
+    // 1. Even ring (2 NOT + 1 BUF) in reverse gate order -> bistable ('unknown'), NOT oscillating!
+    const evenCirc: CircuitDocument = {
+      id: 'c_even_ring',
+      name: 'EvenRing',
+      gates: [
+        { id: 'b1', type: 'BUF', x: 200, y: 0, rotation: 0, label: '', props: { bitWidth: 1 } },
+        { id: 'n2', type: 'NOT', x: 100, y: 0, rotation: 0, label: '', props: { bitWidth: 1 } },
+        { id: 'n1', type: 'NOT', x: 0, y: 0, rotation: 0, label: '', props: { bitWidth: 1 } },
+      ],
+      wires: [
+        wire('we1', 'n1', 'out', 'n2', 'in0'),
+        wire('we2', 'n2', 'out', 'b1', 'in0'),
+        wire('we3', 'b1', 'out', 'n1', 'in0'),
+      ],
+    };
+    const evenSnap = simulateCircuit(evenCirc, makeProject(evenCirc), createEmptySequentialState());
+    expect(evenSnap.oscillating).toBe(false);
+    expect(evenSnap.pinValues['n1:out'].bits[0]).toBe(BIT_X);
+    expect(evenSnap.pinXCauses?.['n1:out']).toBe('unknown');
+
+    // 2. Odd 5-NOT ring in reverse gate order + disabled TRIBUF (EN=0) attached to the oscillating net!
+    const oddWithTri: CircuitDocument = {
+      id: 'c_odd5_tri',
+      name: 'Odd5WithTri',
+      gates: [
+        { id: 'n5', type: 'NOT', x: 400, y: 0, rotation: 0, label: '', props: { bitWidth: 1 } },
+        { id: 'n4', type: 'NOT', x: 300, y: 0, rotation: 0, label: '', props: { bitWidth: 1 } },
+        { id: 'n3', type: 'NOT', x: 200, y: 0, rotation: 0, label: '', props: { bitWidth: 1 } },
+        { id: 'n2', type: 'NOT', x: 100, y: 0, rotation: 0, label: '', props: { bitWidth: 1 } },
+        { id: 'n1', type: 'NOT', x: 0, y: 0, rotation: 0, label: '', props: { bitWidth: 1 } },
+        {
+          id: 'c_data',
+          type: 'CONST',
+          x: 0,
+          y: 120,
+          rotation: 0,
+          label: '',
+          props: { bitWidth: 1, value: '1' },
+        },
+        {
+          id: 'c_en',
+          type: 'CONST',
+          x: 0,
+          y: 180,
+          rotation: 0,
+          label: '',
+          props: { bitWidth: 1, value: '0' },
+        },
+        {
+          id: 'tri_off',
+          type: 'TRIBUF',
+          x: 100,
+          y: 120,
+          rotation: 0,
+          label: 'T_OFF',
+          props: { bitWidth: 1 },
+        },
+      ],
+      wires: [
+        wire('wo1', 'n1', 'out', 'n2', 'in0'),
+        wire('wo2', 'n2', 'out', 'n3', 'in0'),
+        wire('wo3', 'n3', 'out', 'n4', 'in0'),
+        wire('wo4', 'n4', 'out', 'n5', 'in0'),
+        wire('wo5', 'n5', 'out', 'n1', 'in0'),
+        wire('wt_d', 'c_data', 'out', 'tri_off', 'in0'),
+        wire('wt_e', 'c_en', 'out', 'tri_off', 'en'),
+        wire('wt_o', 'tri_off', 'out', 'n1', 'in0'),
+      ],
+    };
+    const oddProj = makeProject(oddWithTri);
+    const oddSnap = simulateCircuit(oddWithTri, oddProj, createEmptySequentialState());
+    expect(oddSnap.oscillating).toBe(true);
+    expect(oddSnap.wireXCauses?.['wo1']).toBe('oscillation');
+    expect(oddSnap.wireXCauses?.['wo5']).toBe('oscillation');
+    // Disabled TRIBUF (EN=0) connected to an actively oscillating net MUST still display as Hi-Z (Z, no oscillation override!)
+    expect(oddSnap.pinDrivenValues?.['tri_off:out']?.bits[0]).toBe(BIT_Z);
+    const triGate = oddWithTri.gates.find((g) => g.id === 'tri_off')!;
+    const triOutPin = getGatePins(triGate, oddProj).find((p) => p.id === 'out')!;
+    const display = resolvePinDisplayState(triOutPin, 'tri_off:out', oddSnap);
+    expect(display.isHiZDriver).toBe(true);
+    expect(display.val?.bits[0]).toBe(BIT_Z);
+    expect(display.xCause).toBeUndefined();
+    expect(display.netCause).toBe('oscillation');
   });
 });
