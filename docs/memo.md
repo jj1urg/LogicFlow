@@ -13,7 +13,6 @@ generated:
 
 ## about fixes
 
-
 ## aboud features
 
 ## 今後の展望

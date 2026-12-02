@@ -17,7 +17,7 @@ import {
 } from './components/Modals';
 import { TopBar } from './components/TopBar';
 import { WatchWaveformPanel } from './components/WatchWaveformPanel';
-import { GATE_CATALOG } from './core/catalog';
+import { GATE_CATALOG, GRID_SIZE, snapToGrid } from './core/catalog';
 import {
   appendWaveformStep,
   buildPinWatchLabel,
@@ -525,6 +525,13 @@ export const App: React.FC = () => {
     setSelectedWireIds,
   ]);
 
+  const quickAddCascadeRef = useRef<{
+    circuitId: string;
+    baseX: number;
+    baseY: number;
+    step: number;
+  }>({ circuitId: '', baseX: NaN, baseY: NaN, step: 0 });
+
   const handleQuickAddGate = (type: GateType, subcircuitId?: string) => {
     if (!activeCircuit) {
       store.showToast('パーツを配置するには回路タブを開くか新規モジュールを作成してください');
@@ -534,12 +541,44 @@ export const App: React.FC = () => {
     const rect = canvasHostRef.current?.getBoundingClientRect();
     const screenCx = rect ? rect.width * 0.5 : window.innerWidth * 0.45;
     const screenCy = rect ? rect.height * 0.48 : window.innerHeight * 0.45;
-    const cx = (screenCx - vp.x) / vp.zoom;
-    const cy = (screenCy - vp.y) / vp.zoom;
-    const jitter = (Math.random() - 0.5) * 60;
+    const gs = project.settings.gridSize || GRID_SIZE;
+    const baseX = snapToGrid((screenCx - vp.x) / vp.zoom, gs);
+    const baseY = snapToGrid((screenCy - vp.y) / vp.zoom, gs);
+
+    const prev = quickAddCascadeRef.current;
+    let step =
+      prev.circuitId === activeCircuit.id && prev.baseX === baseX && prev.baseY === baseY
+        ? prev.step
+        : 0;
+
+    // Step down-right by 1 grid dot per consecutive placement, skipping any already-occupied exact slot
+    let spawnX = baseX + step * gs;
+    let spawnY = baseY + step * gs;
+    for (let attempt = 0; attempt < 64; attempt++) {
+      const candX = baseX + step * gs;
+      const candY = baseY + step * gs;
+      const occupied = activeCircuit.gates.some(
+        (g) => Math.abs(g.x - candX) < gs * 0.5 && Math.abs(g.y - candY) < gs * 0.5,
+      );
+      if (!occupied) {
+        spawnX = candX;
+        spawnY = candY;
+        break;
+      }
+      step++;
+      spawnX = baseX + step * gs;
+      spawnY = baseY + step * gs;
+    }
+    quickAddCascadeRef.current = {
+      circuitId: activeCircuit.id,
+      baseX,
+      baseY,
+      step: step + 1,
+    };
+
     const extra = subcircuitId ? { subcircuitId, displayMode: 'live' as const } : undefined;
     const label = subcircuitId ? project.circuits[subcircuitId]?.name : undefined;
-    store.addGate(type, cx + jitter, cy + jitter, extra, label);
+    store.addGate(type, spawnX, spawnY, extra, label);
     // On touch/mobile tap-add, keep the left sidebar open per UX design and give clear feedback
     if (isTouchUi) {
       const displayName = subcircuitId

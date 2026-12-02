@@ -3364,6 +3364,36 @@ function autoLayoutGates(
     else layer.set(g.id, 1);
   }
 
+  // Lightweight forward ordering constraints from non-IO global generators (e.g. NOT(rst) -> clk_wiz -> clock-only blocks)
+  // so generated clock/reset blocks sit strictly to the left of sinks that have no earlier data predecessors.
+  const globalOrderPreds = new Map<string, Set<string>>();
+  for (const [netName, entry] of netPinMap.entries()) {
+    if (!isGlobalDistributionNet(netName, entry, gateById)) continue;
+    for (const drv of entry.drivers) {
+      const dg = gateById.get(drv.gateId);
+      if (!dg || dg.type === 'MODULE_IN' || dg.type === 'CONST') continue;
+      for (const sink of entry.sinks) {
+        if (sink.gateId === drv.gateId) continue;
+        const sg = gateById.get(sink.gateId);
+        if (!sg || sg.type === 'MODULE_IN' || sg.type === 'CONST' || sg.type === 'MODULE_OUT') {
+          continue;
+        }
+        const sinkHasDataPred = (dataPreds.get(sink.gateId)?.size ?? 0) > 0;
+        if (globalSourceGateIds.has(sink.gateId) || !sinkHasDataPred) {
+          // Guard against reversing an existing forward data path
+          if (!dataSuccs.get(sink.gateId)?.has(drv.gateId)) {
+            let set = globalOrderPreds.get(sink.gateId);
+            if (!set) {
+              set = new Set();
+              globalOrderPreds.set(sink.gateId, set);
+            }
+            set.add(drv.gateId);
+          }
+        }
+      }
+    }
+  }
+
   const maxRelax = Math.min(gates.length + 2, 36);
   for (let pass = 0; pass < maxRelax; pass++) {
     let changed = false;
@@ -3371,6 +3401,9 @@ function autoLayoutGates(
       if (g.type === 'MODULE_IN' || g.type === 'CONST' || g.type === 'MODULE_OUT') continue;
       let best = 1;
       for (const p of dataPreds.get(g.id) ?? []) {
+        best = Math.max(best, (layer.get(p) ?? 0) + 1);
+      }
+      for (const p of globalOrderPreds.get(g.id) ?? []) {
         best = Math.max(best, (layer.get(p) ?? 0) + 1);
       }
       if (best > (layer.get(g.id) ?? 1)) {
@@ -3541,51 +3574,81 @@ function autoLayoutGates(
     }
   }
 
-  const maxColHeight = Math.max(...colTotalH.values(), 120);
-  const yAssigned = new Map<string, number>();
+  // Build edge weights & destination pin Y offsets so wide/primary datapaths align horizontally
+  // while high-fanout 1-bit enable/control signals don't pull pipelines off-axis.
+  const pinCache = new Map<string, ReturnType<typeof getGatePins>>();
+  const lookupPinMeta = (gateId: string, pinId: string) => {
+    const g = gateById.get(gateId);
+    if (!g) return undefined;
+    let pins = pinCache.get(gateId);
+    if (!pins) {
+      pins = getGatePins(g, project);
+      pinCache.set(gateId, pins);
+    }
+    return pins.find((p) => p.id === pinId);
+  };
 
-  // Put global clock/reset MODULE_IN ports at the very top of column 0 (aligned with top distribution rail!)
-  const col0 = cols.get(0);
-  if (col0) {
-    col0.sort((a, b) => {
-      const aGlob = globalSourceGateIds.has(a.id) || GLOBAL_RAIL_NET_RE.test(a.label) ? 0 : 1;
-      const bGlob = globalSourceGateIds.has(b.id) || GLOBAL_RAIL_NET_RE.test(b.label) ? 0 : 1;
-      if (aGlob !== bGlob) return aGlob - bGlob;
-      return (a.props.portOrder ?? 999) - (b.props.portOrder ?? 999);
-    });
+  interface EdgeLayoutInfo {
+    weight: number;
+    dstPinY: number;
+    isPrimary: boolean;
+  }
+  const edgeInfo = new Map<string, EdgeLayoutInfo>();
+  for (const [netName, entry] of netPinMap.entries()) {
+    if (isGlobalDistributionNet(netName, entry, gateById)) continue;
+    const fanout = entry.sinks.length;
+    for (const drv of entry.drivers) {
+      const srcPin = lookupPinMeta(drv.gateId, drv.pinId);
+      for (const sink of entry.sinks) {
+        if (drv.gateId === sink.gateId) continue;
+        const dstPin = lookupPinMeta(sink.gateId, sink.pinId);
+        const isCtrl = sink.pinId === 'en' || sink.pinId === 'clk' || sink.pinId === 'clr';
+        const bw = Math.max(srcPin?.bitWidth ?? 1, dstPin?.bitWidth ?? 1);
+        const isPrimary = !isCtrl && (bw > 1 || fanout <= 3);
+        const weight = isPrimary ? 4.0 + Math.min(4.0, Math.log2(Math.max(1, bw))) : 0.2;
+        const key = `${drv.gateId}->${sink.gateId}`;
+        const prev = edgeInfo.get(key);
+        if (!prev || weight > prev.weight) {
+          edgeInfo.set(key, { weight, dstPinY: dstPin?.y ?? 0, isPrimary });
+        }
+      }
+    }
   }
 
+  // Detect general feed-forward bypass diamonds (e.g. tapped delay / comb / edge-detect):
+  // `u -> v` directly AND `u -> B -> v` where `layer(u) < layer(B) < layer(v)`.
+  // Offsetting `B` onto the side of `v`'s secondary pin keeps `u -> v` straight & unobstructed.
+  const bypassBranch = new Map<string, { u: string; v: string; dir: -1 | 1 }>();
+  for (const g of gates) {
+    if (g.type === 'MODULE_IN' || g.type === 'CONST' || g.type === 'MODULE_OUT') continue;
+    const gl = layer.get(g.id) ?? 1;
+    const primPreds = [...(dataPreds.get(g.id) ?? [])].filter((p) => {
+      const info = edgeInfo.get(`${p}->${g.id}`);
+      return (layer.get(p) ?? 0) < gl && (info?.isPrimary ?? false);
+    });
+    const primSuccs = [...(dataSuccs.get(g.id) ?? [])].filter((s) => {
+      const info = edgeInfo.get(`${g.id}->${s}`);
+      return (layer.get(s) ?? 0) > gl && (info?.isPrimary ?? false);
+    });
+    if (primPreds.length !== 1 || primSuccs.length !== 1) continue;
+    const u = primPreds[0];
+    const v = primSuccs[0];
+    const directInfo = edgeInfo.get(`${u}->${v}`);
+    if (!directInfo || !directInfo.isPrimary) continue;
+    const branchInfo = edgeInfo.get(`${g.id}->${v}`);
+    const dir: -1 | 1 = branchInfo && branchInfo.dstPinY < directInfo.dstPinY ? -1 : 1;
+    bypassBranch.set(g.id, { u, v, dir });
+  }
+
+  // Compute column X positions
   let curLeftX = START_X;
   const colCenterX = new Map<number, number>();
   for (const l of sortedLayers) {
     const list = cols.get(l)!;
-
-    // Order column by barycenter of already-placed data predecessors to minimize wire crossings!
-    if (l > 0) {
-      list.sort((a, b) => {
-        const bary = (g: GateInstance) => {
-          const ps = [...(dataPreds.get(g.id) ?? [])].filter((p) => yAssigned.has(p));
-          if (ps.length === 0) return Number.MAX_SAFE_INTEGER;
-          return ps.reduce((acc, p) => acc + yAssigned.get(p)!, 0) / ps.length;
-        };
-        return bary(a) - bary(b);
-      });
-    }
-
     const colW = colMaxW.get(l) ?? 80;
     const centerX = snapToGrid(curLeftX + colW / 2, GRID_SIZE);
     colCenterX.set(l, centerX);
-    const totalH = colTotalH.get(l) ?? 0;
-    let curTopY = START_Y + Math.max(0, (maxColHeight - totalH) / 2);
-
-    for (const g of list) {
-      const sz = getGateSize(g, project);
-      const cy = snapToGrid(curTopY + sz.height / 2, GRID_SIZE);
-      g.x = centerX;
-      g.y = cy;
-      yAssigned.set(g.id, cy);
-      curTopY = cy + sz.height / 2 + GAP_Y;
-    }
+    for (const g of list) g.x = centerX;
 
     const crossingWires = crossingNetsRightOf.get(l)?.size ?? 0;
     const hasSubcircuit = list.some((g) => g.type === 'SUBCIRCUIT');
@@ -3598,28 +3661,222 @@ function autoLayoutGates(
     curLeftX = centerX + colW / 2 + channelX;
   }
 
-  // Second pass on column 0: sort non-global data inputs by barycenter of their consumers' Y!
-  if (col0 && col0.length > 1) {
-    col0.sort((a, b) => {
-      const aGlob = globalSourceGateIds.has(a.id) || GLOBAL_RAIL_NET_RE.test(a.label) ? 0 : 1;
-      const bGlob = globalSourceGateIds.has(b.id) || GLOBAL_RAIL_NET_RE.test(b.label) ? 0 : 1;
-      if (aGlob !== bGlob) return aGlob - bGlob;
-      const bary = (g: GateInstance) => {
-        const ss = [...(dataSuccs.get(g.id) ?? [])].filter((s) => yAssigned.has(s));
-        if (ss.length === 0) return Number.MAX_SAFE_INTEGER;
-        return ss.reduce((acc, s) => acc + yAssigned.get(s)!, 0) / ss.length;
-      };
-      return bary(a) - bary(b);
-    });
-    const totalH = colTotalH.get(0) ?? 0;
-    let curTopY = START_Y + Math.max(0, (maxColHeight - totalH) / 2);
-    const cx0 = colCenterX.get(0) ?? START_X;
-    for (const g of col0) {
+  // Sugiyama block-compaction Y placer: preserves column order and strict >= gapY separation
+  // while letting independent horizontal pipelines stay on dead-straight Y rails.
+  const packColumnY = (
+    list: GateInstance[],
+    desiredY: Map<string, number>,
+    minTopY: number,
+  ): void => {
+    if (list.length === 0) return;
+    const heights = list.map((g) => getGateSize(g, project).height);
+    interface Block {
+      start: number;
+      end: number;
+      topY: number;
+      totalH: number;
+      desiredSum: number;
+    }
+    const blocks: Block[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const g = list[i];
+      const h = heights[i];
+      const dy = desiredY.get(g.id) ?? minTopY + h / 2;
+      const topY = Math.max(minTopY, dy - h / 2);
+      blocks.push({ start: i, end: i, topY, totalH: h, desiredSum: dy });
+      while (blocks.length >= 2) {
+        const cur = blocks[blocks.length - 1];
+        const prev = blocks[blocks.length - 2];
+        if (cur.topY >= prev.topY + prev.totalH + GAP_Y) break;
+        blocks.pop();
+        prev.end = cur.end;
+        prev.totalH = prev.totalH + GAP_Y + cur.totalH;
+        prev.desiredSum += cur.desiredSum;
+        const count = prev.end - prev.start + 1;
+        prev.topY = Math.max(minTopY, prev.desiredSum / count - prev.totalH / 2);
+      }
+    }
+    let cursor = minTopY;
+    for (const blk of blocks) {
+      let top = Math.max(blk.topY, cursor);
+      for (let i = blk.start; i <= blk.end; i++) {
+        const h = heights[i];
+        const cy = snapToGrid(top + h / 2, GRID_SIZE);
+        list[i].y = cy;
+        top = cy + h / 2 + GAP_Y;
+      }
+      cursor = top;
+    }
+  };
+
+  const yAssigned = new Map<string, number>();
+
+  const weightedPredY = (g: GateInstance): number | null => {
+    const branch = bypassBranch.get(g.id);
+    if (branch && yAssigned.has(branch.u)) {
       const sz = getGateSize(g, project);
-      const cy = snapToGrid(curTopY + sz.height / 2, GRID_SIZE);
-      g.x = cx0;
-      g.y = cy;
-      curTopY = cy + sz.height / 2 + GAP_Y;
+      return yAssigned.get(branch.u)! + branch.dir * (sz.height / 2 + GAP_Y);
+    }
+    let sum = 0;
+    let wSum = 0;
+    for (const p of dataPreds.get(g.id) ?? []) {
+      if (!yAssigned.has(p)) continue;
+      // Down-weight offset bypass side-branches when pulling the merge node `v` so `u -> v` stays straight!
+      const pBranch = bypassBranch.get(p);
+      const baseW = edgeInfo.get(`${p}->${g.id}`)?.weight ?? 1.0;
+      const w = pBranch && pBranch.v === g.id ? 0.1 : baseW;
+      sum += yAssigned.get(p)! * w;
+      wSum += w;
+    }
+    return wSum > 0 ? sum / wSum : null;
+  };
+
+  const weightedSuccY = (g: GateInstance): number | null => {
+    const branch = bypassBranch.get(g.id);
+    if (branch && yAssigned.has(branch.v)) {
+      const sz = getGateSize(g, project);
+      return yAssigned.get(branch.v)! + branch.dir * (sz.height / 2 + GAP_Y);
+    }
+    let sum = 0;
+    let wSum = 0;
+    for (const s of dataSuccs.get(g.id) ?? []) {
+      if (!yAssigned.has(s)) continue;
+      // Don't let an intentionally offset bypass branch pull `u` off the straight `u -> v` line
+      const sBranch = bypassBranch.get(s);
+      const baseW = edgeInfo.get(`${g.id}->${s}`)?.weight ?? 1.0;
+      const w = sBranch && sBranch.u === g.id ? 0.1 : baseW;
+      sum += yAssigned.get(s)! * w;
+      wSum += w;
+    }
+    return wSum > 0 ? sum / wSum : null;
+  };
+
+  const globalTopRank = (g: GateInstance) =>
+    globalSourceGateIds.has(g.id) ? 0 : GLOBAL_RAIL_NET_RE.test(g.label) ? 1 : 2;
+  const isGlobalTopGate = (g: GateInstance) => globalTopRank(g) < 2;
+
+  // Put global clock/reset MODULE_IN ports at the very top of column 0 (aligned with top distribution rail!)
+  const col0 = cols.get(0);
+  if (col0) {
+    col0.sort((a, b) => {
+      const aGlob = globalTopRank(a);
+      const bGlob = globalTopRank(b);
+      if (aGlob !== bGlob) return aGlob - bGlob;
+      return (a.props.portOrder ?? 999) - (b.props.portOrder ?? 999);
+    });
+  }
+
+  // Pass 1 (left-to-right): order each column by weighted predecessor Y and place along predecessor lanes
+  for (const l of sortedLayers) {
+    const list = cols.get(l)!;
+    if (l === 0) {
+      let curTopY = START_Y;
+      for (const g of list) {
+        const sz = getGateSize(g, project);
+        const cy = snapToGrid(curTopY + sz.height / 2, GRID_SIZE);
+        g.y = cy;
+        yAssigned.set(g.id, cy);
+        curTopY = cy + sz.height / 2 + GAP_Y;
+      }
+      continue;
+    }
+
+    list.sort((a, b) => {
+      const aGlob = globalTopRank(a);
+      const bGlob = globalTopRank(b);
+      if (aGlob !== bGlob) return aGlob - bGlob;
+      const ay = weightedPredY(a) ?? Number.MAX_SAFE_INTEGER;
+      const by = weightedPredY(b) ?? Number.MAX_SAFE_INTEGER;
+      return ay - by;
+    });
+
+    const desiredY = new Map<string, number>();
+    let fallbackY = START_Y;
+    for (const g of list) {
+      const sz = getGateSize(g, project);
+      const py = isGlobalTopGate(g) ? START_Y + sz.height / 2 : weightedPredY(g);
+      const target = py ?? fallbackY + sz.height / 2;
+      desiredY.set(g.id, target);
+      fallbackY = Math.max(fallbackY, target + sz.height / 2 + GAP_Y);
+    }
+    packColumnY(list, desiredY, START_Y);
+    for (const g of list) yAssigned.set(g.id, g.y);
+  }
+
+  // Pass 2 (right-to-left): align source-less gates & column 0 inputs with their consumers
+  for (let idx = sortedLayers.length - 2; idx >= 0; idx--) {
+    const l = sortedLayers[idx];
+    const list = cols.get(l)!;
+    if (l === 0 && list.length > 1) {
+      list.sort((a, b) => {
+        const aGlob = globalTopRank(a);
+        const bGlob = globalTopRank(b);
+        if (aGlob !== bGlob) return aGlob - bGlob;
+        if (aGlob < 2) return (a.props.portOrder ?? 999) - (b.props.portOrder ?? 999);
+        const ay = weightedSuccY(a) ?? Number.MAX_SAFE_INTEGER;
+        const by = weightedSuccY(b) ?? Number.MAX_SAFE_INTEGER;
+        return ay - by;
+      });
+    }
+    const desiredY = new Map<string, number>();
+    let fallbackY = START_Y;
+    for (const g of list) {
+      const sz = getGateSize(g, project);
+      if (isGlobalTopGate(g)) {
+        desiredY.set(g.id, START_Y + sz.height / 2);
+      } else {
+        const py = l > 0 ? weightedPredY(g) : null;
+        const sy = weightedSuccY(g);
+        let target: number;
+        if (py !== null && sy !== null && !bypassBranch.has(g.id)) {
+          target = py * 0.75 + sy * 0.25;
+        } else if (py !== null) {
+          target = py;
+        } else if (sy !== null) {
+          target = sy;
+        } else {
+          target = fallbackY + sz.height / 2;
+        }
+        desiredY.set(g.id, target);
+      }
+      fallbackY = Math.max(fallbackY, (desiredY.get(g.id) ?? START_Y) + sz.height / 2 + GAP_Y);
+    }
+    packColumnY(list, desiredY, START_Y);
+    for (const g of list) yAssigned.set(g.id, g.y);
+  }
+
+  // Pass 3 (left-to-right): lock straight horizontal pipelines & offset bypass branches cleanly
+  for (let idx = 1; idx < sortedLayers.length; idx++) {
+    const l = sortedLayers[idx];
+    const list = cols.get(l)!;
+    const desiredY = new Map<string, number>();
+    let fallbackY = START_Y;
+    for (const g of list) {
+      const sz = getGateSize(g, project);
+      if (isGlobalTopGate(g)) {
+        desiredY.set(g.id, START_Y + sz.height / 2);
+      } else {
+        const py = weightedPredY(g);
+        const sy = weightedSuccY(g);
+        const target = py ?? sy ?? fallbackY + sz.height / 2;
+        desiredY.set(g.id, target);
+      }
+      fallbackY = Math.max(fallbackY, (desiredY.get(g.id) ?? START_Y) + sz.height / 2 + GAP_Y);
+    }
+    packColumnY(list, desiredY, START_Y);
+    for (const g of list) yAssigned.set(g.id, g.y);
+  }
+
+  // Normalize global top margin cleanly to START_Y
+  let minTop = Infinity;
+  for (const g of gates) {
+    const sz = getGateSize(g, project);
+    minTop = Math.min(minTop, g.y - sz.height / 2);
+  }
+  if (Number.isFinite(minTop)) {
+    const shiftY = snapToGrid(START_Y - minTop, GRID_SIZE);
+    if (shiftY !== 0) {
+      for (const g of gates) g.y += shiftY;
     }
   }
 }
@@ -4601,18 +4858,28 @@ export function importVerilogFilesToCircuits(
       estimatedWireCount += Math.max(entry.sinks.length, entry.drivers.length);
     }
     const useFastRouting = estimatedWireCount > 240;
+    const usedGlobalRailYs = new Set<number>();
+
+    const computeSpanYBounds = (minX: number, maxX: number) => {
+      const loX = Math.min(minX, maxX) - GRID_SIZE * 2;
+      const hiX = Math.max(minX, maxX) + GRID_SIZE * 2;
+      let top = Infinity;
+      let bot = -Infinity;
+      for (const b of gateBoxes) {
+        if (b.x + b.width >= loX && b.x <= hiX) {
+          top = Math.min(top, b.y);
+          bot = Math.max(bot, b.y + b.height);
+        }
+      }
+      return {
+        top: Number.isFinite(top) ? top : layoutTopY,
+        bot: Number.isFinite(bot) ? bot : layoutBottomY,
+      };
+    };
 
     for (const [netName, entry] of netPinMap.entries()) {
       const visibleLabel = netName.startsWith('__') ? undefined : netName;
       const isGlobalNet = isGlobalDistributionNet(netName, entry, gateMap);
-      // Allocate top corridor rail lazily ONLY if at least one sink genuinely needs to detour over/around modules
-      let sharedGlobalRailY: number | undefined;
-      const ensureGlobalRailY = (): number => {
-        if (sharedGlobalRailY === undefined) {
-          sharedGlobalRailY = snapToGrid(layoutTopY - 40 - topRailIndex++ * GRID_SIZE, GRID_SIZE);
-        }
-        return sharedGlobalRailY;
-      };
 
       const validDrivers = entry.drivers
         .map((drv) => ({ ref: drv, info: getPinInfo(drv) }))
@@ -4627,6 +4894,42 @@ export function importVerilogFilesToCircuits(
           Boolean(x.info),
         )
         .sort((a, b) => (isGlobalNet ? a.info.pos.x - b.info.pos.x : a.info.pos.y - b.info.pos.y));
+
+      // Allocate a span-local global corridor rail lazily ONLY if at least one sink needs to detour over/around modules
+      // (uses the vertical extent of gates actually spanned horizontally by this net, NOT distant tall I/O columns!)
+      let sharedGlobalRailY: number | undefined;
+      const ensureGlobalRailY = (): number => {
+        if (sharedGlobalRailY === undefined) {
+          const allPts = [...validDrivers, ...sortedSinks].map((x) => x.info.pos);
+          const xs = allPts.map((p) => p.x);
+          const ys = allPts.map((p) => p.y);
+          const netMinX = xs.length > 0 ? Math.min(...xs) : 0;
+          const netMaxX = xs.length > 0 ? Math.max(...xs) : 0;
+          const avgPinY = ys.length > 0 ? ys.reduce((a, b) => a + b, 0) / ys.length : layoutTopY;
+          const span = computeSpanYBounds(netMinX, netMaxX);
+
+          const topCand = snapToGrid(span.top - 40, GRID_SIZE);
+          const botCand = snapToGrid(span.bot + 40, GRID_SIZE);
+          // Prefer top rail by convention unless bottom rail is noticeably closer to this net's pins
+          const useBottom = Math.abs(avgPinY - botCand) + 120 < Math.abs(avgPinY - topCand);
+          let candY = useBottom ? botCand : topCand;
+          const step = useBottom ? GRID_SIZE : -GRID_SIZE;
+          for (let tries = 0; tries < 24; tries++) {
+            const hitsBox = gateBoxes.some(
+              (b) =>
+                b.x + b.width >= netMinX - GRID_SIZE &&
+                b.x <= netMaxX + GRID_SIZE &&
+                candY >= b.y - 12 &&
+                candY <= b.y + b.height + 12,
+            );
+            if (!usedGlobalRailYs.has(candY) && !hitsBox) break;
+            candY += step;
+          }
+          usedGlobalRailYs.add(candY);
+          sharedGlobalRailY = candY;
+        }
+        return sharedGlobalRailY;
+      };
 
       const routeConnection = (
         fromRef: PinRef,
@@ -4646,17 +4949,15 @@ export function importVerilogFilesToCircuits(
         let allowSharedDetourY = false;
 
         if (isGlobalNet) {
-          // Route blocked global CLK/RST wires cleanly onto a single shared top trunk rail
+          // Route blocked global CLK/RST wires cleanly onto a single shared span-local trunk rail
           if (isFeedback || skipsOverGate) {
             preferredDetourY = ensureGlobalRailY();
             allowSharedDetourY = true;
           }
         } else if (isMacroSubcircuitFeedback) {
-          // Right-to-left macro SUBCIRCUIT feedback loop (e.g. CPU WB->RF or EX->PC): detour cleanly below modules
-          preferredDetourY = snapToGrid(
-            layoutBottomY + 60 + bottomRailIndex++ * GRID_SIZE,
-            GRID_SIZE,
-          );
+          // Right-to-left macro SUBCIRCUIT feedback loop (e.g. CPU WB->RF or EX->PC): detour cleanly below spanned modules
+          const span = computeSpanYBounds(fromInfo.pos.x, toInfo.pos.x);
+          preferredDetourY = snapToGrid(span.bot + 40 + bottomRailIndex++ * GRID_SIZE, GRID_SIZE);
           allowSharedDetourY = false;
         }
         // Local register/gate feedback loops and normal forward wires route locally via A* / nearest open corridor

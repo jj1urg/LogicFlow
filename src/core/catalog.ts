@@ -156,8 +156,8 @@ export const GATE_CATALOG: Record<GateType, GateCatalogEntry> = {
     shortName: 'EXT',
     category: 'wiring',
     description: 'バス幅を符号拡張 (SEXT) またはゼロ拡張 (ZEXT) で変換',
-    defaultWidth: 76,
-    defaultHeight: 52,
+    defaultWidth: 120,
+    defaultHeight: 72,
     defaultProps: { inBitWidth: 4, outBitWidth: 8, extMode: 'sign' },
   },
   IFACE_BUNDLE: {

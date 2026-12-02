@@ -165,9 +165,15 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
   >(null);
   const [dragGhostWorld, setDragGhostWorld] = useState<Point | null>(null);
   const [replaceTargetGateId, setReplaceTargetGateId] = useState<string | null>(null);
+  const prevDraggingGateRef = useRef<DragGatePayload | null>(null);
+  const suppressContextMenuUntilRef = useRef<number>(0);
 
-  // Clear canvas ghost whenever drag session ends
+  // Clear canvas ghost whenever drag session ends, and briefly suppress lingering mobile contextmenu events
   useEffect(() => {
+    if (prevDraggingGateRef.current && !draggingGate) {
+      suppressContextMenuUntilRef.current = performance.now() + 450;
+    }
+    prevDraggingGateRef.current = draggingGate;
     if (!draggingGate) {
       setDragGhostWorld(null);
       setReplaceTargetGateId(null);
@@ -1134,6 +1140,9 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
 
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
+    if (draggingGate || performance.now() < suppressContextMenuUntilRef.current) {
+      return;
+    }
     if (wiring) {
       setWiring(null);
       return;
@@ -1168,6 +1177,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     circuit,
     project,
     editLocked,
+    draggingGate,
     selectedGateIds,
     selectedWireIds,
     wiring,
@@ -1186,6 +1196,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     circuit,
     project,
     editLocked,
+    draggingGate,
     selectedGateIds,
     selectedWireIds,
     wiring,
@@ -1426,6 +1437,11 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     };
 
     const onTouchStart = (e: TouchEvent) => {
+      // Ignore canvas touches while a component is being dragged out of the palette drawer
+      if (touchCtxRef.current.draggingGate) {
+        cancelSingleTouch();
+        return;
+      }
       // Prevent iOS Safari full-canvas blue tap flash, text/image callout, and page pull-to-refresh
       e.preventDefault();
       stopInertia();
@@ -1554,7 +1570,14 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
         // - On a gate/wire (run mode) or empty canvas: release without moving to open context menu!
         if (!ctx.wiring && !pinHit && !floatHit) {
           st.holdTimer = window.setTimeout(() => {
-            if (singleTouch !== st || st.mode !== 'pending') return;
+            if (
+              singleTouch !== st ||
+              st.mode !== 'pending' ||
+              touchCtxRef.current.draggingGate ||
+              performance.now() < suppressContextMenuUntilRef.current
+            ) {
+              return;
+            }
             st.holdTimer = null;
             if (st.buttonDownId) {
               touchCtxRef.current.onButtonPress(st.buttonDownId, false);
@@ -1844,14 +1867,44 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
 
       if (st.mode !== 'pending') return;
 
+      // Helper: compute a clean 5-grid-dot outward preview endpoint when starting wiring via touch tap
+      const initialTouchPreviewPt = (
+        startPt: Point,
+        side: PinSide | undefined,
+        gridSize: number,
+      ): Point => {
+        const dist = (gridSize || GRID_SIZE) * 5;
+        switch (side) {
+          case 'left':
+            return { x: startPt.x - dist, y: startPt.y };
+          case 'top':
+            return { x: startPt.x, y: startPt.y - dist };
+          case 'bottom':
+            return { x: startPt.x, y: startPt.y + dist };
+          case 'right':
+          default:
+            return { x: startPt.x + dist, y: startPt.y };
+        }
+      };
+
       // --- Quick single-finger TAP handling ---
       if (st.pinHit && !cur.editLocked) {
         const pinHit = st.pinHit;
         if (!cur.wiring) {
+          const startSide = getPinWorldSide(pinHit.pin.side, pinHit.gate.rotation);
+          const previewEnd = initialTouchPreviewPt(
+            pinHit.pos,
+            startSide,
+            cur.project.settings.gridSize,
+          );
+          setHoveredPin(null);
+          setHoveredFloatingEnd(null);
+          setHoveredWire(null);
+          setCursorWorld(previewEnd);
           setWiring({
             startPt: pinHit.pos,
             fromPin: { gateId: pinHit.gate.id, pinId: pinHit.pin.id },
-            startSide: getPinWorldSide(pinHit.pin.side, pinHit.gate.rotation),
+            startSide,
             waypoints: [],
           });
         } else if (cur.wiring.extendingWire) {
@@ -1898,9 +1951,19 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
       if (st.floatHit && !cur.editLocked) {
         const floatHit = st.floatHit;
         if (!cur.wiring) {
+          const startSide = inferWireEndOutwardSide(floatHit.wire.points, floatHit.end);
+          const previewEnd = initialTouchPreviewPt(
+            floatHit.pos,
+            startSide,
+            cur.project.settings.gridSize,
+          );
+          setHoveredPin(null);
+          setHoveredFloatingEnd(null);
+          setHoveredWire(null);
+          setCursorWorld(previewEnd);
           setWiring({
             startPt: floatHit.pos,
-            startSide: inferWireEndOutwardSide(floatHit.wire.points, floatHit.end),
+            startSide,
             extendingWire: { wireId: floatHit.wire.id, end: floatHit.end },
             waypoints: [],
           });
@@ -1960,6 +2023,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
           return;
         }
         if (cur.project.settings.routeMode === 'free') {
+          setCursorWorld(st.startWorld);
           setWiring((prev) =>
             prev ? { ...prev, waypoints: [...prev.waypoints, st.startWorld] } : null,
           );

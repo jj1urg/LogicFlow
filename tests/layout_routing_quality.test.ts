@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { getGateBounds } from '../src/core/catalog';
 import { importVerilogToCircuits } from '../src/core/hdl';
 import { createBatchWireRouter, findWireJunctions, routeWire } from '../src/core/routing';
-import { CircuitDocument, Wire } from '../src/core/types';
+import { CircuitDocument, ProjectDocument, Wire } from '../src/core/types';
 
 describe('HDL Auto-Layout & Wire Routing Quality (cic_decimator.sv)', () => {
   it('avoids top/bottom edge mass-detours and keeps wires concise without crossing gate bodies', () => {
@@ -106,6 +106,83 @@ describe('HDL Auto-Layout & Wire Routing Quality (cic_decimator.sv)', () => {
     expect(top.gates.some((g) => g.type === 'REGISTER' && g.props.resetActiveLow === true)).toBe(
       true,
     );
+
+    // Sugiyama Y-alignment keeps the entire main integrator+comb pipeline on ONE straight horizontal row,
+    // while bypass delay registers sit cleanly separated on their own parallel delay row!
+    const mainPipeRegs = top.gates.filter(
+      (g) => g.type === 'REGISTER' && /^(?:integ_reg|comb_reg)__\d+$/.test(g.label),
+    );
+    const delayRegs = top.gates.filter(
+      (g) => g.type === 'REGISTER' && /^comb_delay_reg__\d+__0$/.test(g.label),
+    );
+    expect(mainPipeRegs.length).toBe(8);
+    expect(delayRegs.length).toBe(4);
+    const mainPipeYs = new Set(mainPipeRegs.map((g) => g.y));
+    expect(mainPipeYs.size).toBe(1);
+    const mainY = mainPipeRegs[0].y;
+    for (const dr of delayRegs) {
+      expect(Math.abs(dr.y - mainY)).toBeGreaterThanOrEqual(80);
+    }
+  });
+
+  it('routes global clk/rst nets in adc_test.v cleanly via span-local rails without extreme sky-detours', () => {
+    const src = readFileSync(join(process.cwd(), 'docs/test_hdl/fm_ip/adc_test.v'), 'utf-8');
+    const res = importVerilogToCircuits(src);
+    const top = res.circuits.find((c) => c.id === res.topCircuitId)!;
+    const proj: ProjectDocument = {
+      id: 'p_adc',
+      name: 'adc_test',
+      activeCircuitId: top.id,
+      circuits: Object.fromEntries(res.circuits.map((c) => [c.id, c])),
+      settings: { gridSize: 20, routeMode: 'grid', showPinNames: true, showSignalValues: true },
+    };
+
+    // Zero overlapping bounding boxes across all gates/subcircuits
+    const boxes = top.gates.map((g) => ({ id: g.id, ...getGateBounds(g, proj) }));
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const A = boxes[i];
+        const B = boxes[j];
+        expect(
+          A.x < B.x + B.width &&
+            A.x + A.width > B.x &&
+            A.y < B.y + B.height &&
+            A.y + A.height > B.y,
+        ).toBe(false);
+      }
+    }
+
+    // Global clk_out1 and reset_rtl_0_0n wires must stay concise (no 5x..13x sky detours!)
+    const globalWires = top.wires.filter(
+      (w) => w.netLabel === 'clk_out1' || w.netLabel === 'reset_rtl_0_0n',
+    );
+    expect(globalWires.length).toBeGreaterThanOrEqual(20);
+    let ratioSum = 0;
+    let maxRatio = 0;
+    for (const w of globalWires) {
+      let len = 0;
+      for (let i = 0; i < w.points.length - 1; i++) {
+        len +=
+          Math.abs(w.points[i + 1].x - w.points[i].x) + Math.abs(w.points[i + 1].y - w.points[i].y);
+      }
+      const man = Math.max(
+        20,
+        Math.abs(w.points[w.points.length - 1].x - w.points[0].x) +
+          Math.abs(w.points[w.points.length - 1].y - w.points[0].y),
+      );
+      const r = len / man;
+      ratioSum += r;
+      maxRatio = Math.max(maxRatio, r);
+    }
+    expect(maxRatio).toBeLessThan(1.5);
+    expect(ratioSum / globalWires.length).toBeLessThan(1.15);
+
+    // BIT_EXT (SEXT/ZEXT) bounding box gives ample space so title, pin labels, and width never collide
+    const extGate = top.gates.find((g) => g.type === 'BIT_EXT');
+    expect(extGate).toBeDefined();
+    const extBounds = getGateBounds(extGate!, proj);
+    expect(extBounds.width).toBeGreaterThanOrEqual(112);
+    expect(extBounds.height).toBeGreaterThanOrEqual(68);
   });
 
   it('compacts contiguous unused bit outputs on split-mode SPLITTERs for sparse bit extractions', () => {

@@ -1975,19 +1975,23 @@ function drawIcBlockGate(
   const maxTextW = (rotation % 180 === 0 ? hw : hh) * 2 - 14;
 
   withUprightText(ctx, 0, 0, rotation, () => {
+    const isBitExt = gate.type === 'BIT_EXT';
+    const titleY = isBitExt ? (rotation % 180 === 0 ? -20 : -10) : -6;
+    const subY = isBitExt ? (rotation % 180 === 0 ? 20 : 10) : 10;
+
     ctx.fillStyle = '#f1f5f9';
     ctx.font = '700 11px ui-monospace, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(titleMap[gate.type] ?? gate.type, 0, -6, maxTextW);
+    ctx.fillText(titleMap[gate.type] ?? gate.type, 0, titleY, maxTextW);
 
-    if (gate.type === 'BIT_EXT') {
+    if (isBitExt) {
       ctx.fillStyle = '#94a3b8';
       ctx.font = '600 9.5px ui-monospace, monospace';
       ctx.fillText(
         `${gate.props.inBitWidth ?? 4}→${gate.props.outBitWidth ?? 8}b`,
         0,
-        10,
+        subY,
         maxTextW,
       );
     } else if (gate.type === 'MULTIPLIER') {

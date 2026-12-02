@@ -870,11 +870,12 @@ endmodule`;
     const clkToPc = clkWires.find((w) => w.to?.gateId === uPc.id)!;
     const clkToDec = clkWires.find((w) => w.to?.gateId === uDec.id)!;
     const clkToEx = clkWires.find((w) => w.to?.gateId === uEx.id)!;
+    const moduleTopY = Math.min(...boxes.filter((b) => b.type === 'SUBCIRCUIT').map((b) => b.y));
     // Direct neighbor u_pc has no intervening module -> routes directly without unnecessary top-rail detour
     expect(Math.min(...clkToPc.points.map((p) => p.y))).toBeGreaterThanOrEqual(layoutTopY);
-    // Downstream u_dec & u_ex sit behind intermediate modules -> detour cleanly above all module bodies
-    expect(Math.min(...clkToDec.points.map((p) => p.y))).toBeLessThan(layoutTopY);
-    expect(Math.min(...clkToEx.points.map((p) => p.y))).toBeLessThan(layoutTopY);
+    // Downstream u_dec & u_ex pass cleanly above all module bodies (either along the top clk rail or via top detour)
+    expect(Math.min(...clkToDec.points.map((p) => p.y))).toBeLessThan(moduleTopY);
+    expect(Math.min(...clkToEx.points.map((p) => p.y))).toBeLessThan(moduleTopY);
 
     // 4. Right-to-left feedback wire `ex_fb` (u_ex -> u_pc) detours BELOW all module bodies!
     const fbWire = top.wires.find(

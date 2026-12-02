@@ -212,6 +212,11 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
     let lastX = startX;
     let lastY = startY;
 
+    const blockContextMenu = (ev: MouseEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    };
+
     const holdTimer = window.setTimeout(() => {
       if (!cancelled && !dragging) {
         dragging = true;
@@ -248,15 +253,22 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
       onDragMoveGate?.(t.clientX, t.clientY);
     };
 
-    const cleanup = () => {
+    const cleanup = (keepContextBlockBriefly = false) => {
       window.clearTimeout(holdTimer);
       window.removeEventListener('touchmove', onMove);
       window.removeEventListener('touchend', onEnd);
       window.removeEventListener('touchcancel', onCancel);
+      if (keepContextBlockBriefly) {
+        window.setTimeout(() => {
+          window.removeEventListener('contextmenu', blockContextMenu, true);
+        }, 450);
+      } else {
+        window.removeEventListener('contextmenu', blockContextMenu, true);
+      }
     };
 
     const onEnd = (ev: TouchEvent) => {
-      cleanup();
+      cleanup(dragging);
       if (dragging) {
         const endTouch = ev.changedTouches[0];
         const fx = endTouch ? endTouch.clientX : lastX;
@@ -270,13 +282,14 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
     };
 
     const onCancel = () => {
-      cleanup();
+      cleanup(dragging);
       if (dragging) {
         onDragEndGate();
         suppressClickRef.current = false;
       }
     };
 
+    window.addEventListener('contextmenu', blockContextMenu, true);
     window.addEventListener('touchmove', onMove, { passive: false });
     window.addEventListener('touchend', onEnd);
     window.addEventListener('touchcancel', onCancel);
