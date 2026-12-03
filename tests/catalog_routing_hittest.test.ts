@@ -113,6 +113,11 @@ describe('Component Catalog & Geometry Invariants', () => {
       expect(b180.width).toBe(b0.width);
       expect(b270.width).toBe(b0.height);
     }
+
+    // All reset-capable sequential catalog defaults use active-low reset (~{RST} / ~{CLR})
+    for (const seqType of ['D_FF', 'JK_FF', 'T_FF', 'REGISTER', 'COUNTER', 'SHIFT_REG'] as const) {
+      expect(GATE_CATALOG[seqType].defaultProps.resetActiveLow).toBe(true);
+    }
   });
 
   it('maintains 4-fold rotational symmetry for pin coordinates and sides', () => {

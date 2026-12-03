@@ -3588,6 +3588,28 @@ function autoLayoutGates(
     return pins.find((p) => p.id === pinId);
   };
 
+  // Precompute max incoming non-CONST bit-width per gate so 1-bit handshake/control side-signals
+  // (e.g. tvalid/tready/en/strobe or CONST tie-offs) feeding a multi-bit datapath block don't drag it off its bus axis.
+  const maxInWidthByGate = new Map<string, number>();
+  for (const [netName, entry] of netPinMap.entries()) {
+    if (isGlobalDistributionNet(netName, entry, gateById)) continue;
+    for (const drv of entry.drivers) {
+      if (gateById.get(drv.gateId)?.type === 'CONST') continue;
+      const srcPin = lookupPinMeta(drv.gateId, drv.pinId);
+      for (const sink of entry.sinks) {
+        if (drv.gateId === sink.gateId) continue;
+        const dstPin = lookupPinMeta(sink.gateId, sink.pinId);
+        const bw = Math.max(srcPin?.bitWidth ?? 1, dstPin?.bitWidth ?? 1);
+        if (bw > (maxInWidthByGate.get(sink.gateId) ?? 0)) {
+          maxInWidthByGate.set(sink.gateId, bw);
+        }
+      }
+    }
+  }
+
+  const CTRL_PIN_NAME_RE =
+    /^(?:en|ce|clk|clr|rst|rst_n|reset|reset_n|we|re|cs|oe|valid|ready|strobe|tvalid|tready|tlast|aresetn)$|(?:^|_)(?:tvalid|tready|tlast|valid|ready|strobe|en|ce|clk|rst|clr|reset)\d*$/i;
+
   interface EdgeLayoutInfo {
     weight: number;
     dstPinY: number;
@@ -3598,14 +3620,23 @@ function autoLayoutGates(
     if (isGlobalDistributionNet(netName, entry, gateById)) continue;
     const fanout = entry.sinks.length;
     for (const drv of entry.drivers) {
+      const drvGate = gateById.get(drv.gateId);
+      const isConstTie = drvGate?.type === 'CONST';
       const srcPin = lookupPinMeta(drv.gateId, drv.pinId);
       for (const sink of entry.sinks) {
         if (drv.gateId === sink.gateId) continue;
         const dstPin = lookupPinMeta(sink.gateId, sink.pinId);
-        const isCtrl = sink.pinId === 'en' || sink.pinId === 'clk' || sink.pinId === 'clr';
         const bw = Math.max(srcPin?.bitWidth ?? 1, dstPin?.bitWidth ?? 1);
-        const isPrimary = !isCtrl && (bw > 1 || fanout <= 3);
-        const weight = isPrimary ? 4.0 + Math.min(4.0, Math.log2(Math.max(1, bw))) : 0.2;
+        const dstName = dstPin?.name ?? sink.pinId;
+        const isCtrlPin = CTRL_PIN_NAME_RE.test(sink.pinId) || CTRL_PIN_NAME_RE.test(dstName);
+        const isNarrowSideControl = bw === 1 && (maxInWidthByGate.get(sink.gateId) ?? 1) >= 4;
+        const isPrimary =
+          !isConstTie && !isCtrlPin && !isNarrowSideControl && (bw > 1 || fanout <= 3);
+        const weight = isPrimary
+          ? 4.0 + Math.min(4.0, Math.log2(Math.max(1, bw)))
+          : isConstTie
+            ? 0.05
+            : 0.15;
         const key = `${drv.gateId}->${sink.gateId}`;
         const prev = edgeInfo.get(key);
         if (!prev || weight > prev.weight) {

@@ -183,6 +183,21 @@ describe('HDL Auto-Layout & Wire Routing Quality (cic_decimator.sv)', () => {
     const extBounds = getGateBounds(extGate!, proj);
     expect(extBounds.width).toBeGreaterThanOrEqual(112);
     expect(extBounds.height).toBeGreaterThanOrEqual(68);
+
+    // Parallel I/Q datapaths (SEXT -> cic -> fir) must align straight horizontally without stair-stepping
+    const cic0 = top.gates.find((g) => g.label.includes('cic_compiler_0'))!;
+    const cic1 = top.gates.find((g) => g.label.includes('cic_compiler_1'))!;
+    const fir0 = top.gates.find((g) => g.label.includes('fir_compiler_0'))!;
+    const fir1 = top.gates.find((g) => g.label.includes('fir_compiler_1'))!;
+    const sextBeforeCic = top.gates
+      .filter((g) => g.type === 'BIT_EXT' && g.x < cic0.x && g.x > 1300)
+      .sort((a, b) => a.y - b.y);
+    expect(sextBeforeCic.length).toBe(2);
+    expect(cic0.y).toBe(sextBeforeCic[0].y);
+    expect(fir0.y).toBe(cic0.y);
+    expect(fir1.y).toBe(cic1.y);
+    expect(Math.abs(cic1.y - sextBeforeCic[1].y)).toBeLessThanOrEqual(20);
+    expect(cic0.y).toBeLessThan(cic1.y);
   });
 
   it('compacts contiguous unused bit outputs on split-mode SPLITTERs for sparse bit extractions', () => {

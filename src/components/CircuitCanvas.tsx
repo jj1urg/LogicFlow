@@ -91,6 +91,7 @@ interface CircuitCanvasProps {
   onOpenContextMenu: (menu: ContextMenuState) => void;
   onChangeInputMode: (mode: InputMode) => void;
   draggingGate: DragGatePayload | null;
+  dragCursor: { x: number; y: number } | null;
   onDragOverCanvasChange: (over: boolean) => void;
   onDropComplete: () => void;
   viewportRef: React.MutableRefObject<Viewport>;
@@ -129,6 +130,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
   onOpenContextMenu,
   onChangeInputMode,
   draggingGate,
+  dragCursor,
   onDragOverCanvasChange,
   onDropComplete,
   viewportRef,
@@ -161,7 +163,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
   );
   const [spacePanning, setSpacePanning] = useState(false);
   const [touchHoldMode, setTouchHoldMode] = useState<
-    'gate-hold' | 'wire-hold' | 'context-hold' | null
+    'gate-hold' | 'wire-hold' | 'context-hold' | 'marquee-hold' | null
   >(null);
   const [dragGhostWorld, setDragGhostWorld] = useState<Point | null>(null);
   const [replaceTargetGateId, setReplaceTargetGateId] = useState<string | null>(null);
@@ -180,6 +182,36 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
       onDragOverCanvasChange(false);
     }
   }, [draggingGate, onDragOverCanvasChange]);
+
+  // Sync touch/palette drag cursor into canvas ghost & replace-target highlight (matches desktop D&D!)
+  useEffect(() => {
+    if (!draggingGate || !dragCursor || editLocked) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const inside =
+      dragCursor.x >= rect.left &&
+      dragCursor.x <= rect.right &&
+      dragCursor.y >= rect.top &&
+      dragCursor.y <= rect.bottom;
+    if (!inside) {
+      setDragGhostWorld(null);
+      setReplaceTargetGateId(null);
+      onDragOverCanvasChange(false);
+      return;
+    }
+    const worldPt = screenToWorld(
+      { x: dragCursor.x - rect.left, y: dragCursor.y - rect.top },
+      vpStateRef.current,
+    );
+    const hit = hitTestGate(worldPt, circuit, project);
+    const canReplace =
+      hit !== null &&
+      (hit.type !== draggingGate.type || hit.props.subcircuitId !== draggingGate.subcircuitId);
+    setReplaceTargetGateId(canReplace ? hit!.id : null);
+    setDragGhostWorld(worldPt);
+    onDragOverCanvasChange(true);
+  }, [draggingGate, dragCursor, editLocked, circuit, project, onDragOverCanvasChange]);
 
   const replaceTarget = React.useMemo(() => {
     if (!draggingGate || !replaceTargetGateId || editLocked) return null;
@@ -1379,12 +1411,21 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     // Unified 1-finger (pan / tap / wire-handle drag / long-press gate or wire drag & context menu) & 2-finger (pinch + pan) touch controller
     let pinchState: { dist: number; cx: number; cy: number } | null = null;
     let singleTouch: {
-      mode: 'pending' | 'pan' | 'drag-gate' | 'drag-wire' | 'context-hold' | 'live-opened';
+      mode:
+        | 'pending'
+        | 'pan'
+        | 'drag-gate'
+        | 'drag-wire'
+        | 'context-hold'
+        | 'marquee-hold'
+        | 'marquee'
+        | 'live-opened';
       startClientX: number;
       startClientY: number;
       lastClientX: number;
       lastClientY: number;
       startWorld: Point;
+      marqueeEndWorld?: Point;
       pinHit: PinHit | null;
       floatHit: FloatingWireEndHit | null;
       handleHit: WireHandleHit | null;
@@ -1423,10 +1464,13 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
       if (
         singleTouch?.mode === 'drag-gate' ||
         singleTouch?.mode === 'drag-wire' ||
-        singleTouch?.mode === 'context-hold'
+        singleTouch?.mode === 'context-hold' ||
+        singleTouch?.mode === 'marquee-hold' ||
+        singleTouch?.mode === 'marquee'
       ) {
         setTouchHoldMode(null);
         setHoveredWireHandle(null);
+        setMarquee(null);
       }
       singleTouch = null;
     };
@@ -1535,12 +1579,15 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
             | 'drag-gate'
             | 'drag-wire'
             | 'context-hold'
+            | 'marquee-hold'
+            | 'marquee'
             | 'live-opened',
           startClientX: t.clientX,
           startClientY: t.clientY,
           lastClientX: t.clientX,
           lastClientY: t.clientY,
           startWorld: worldPt,
+          marqueeEndWorld: undefined as Point | undefined,
           pinHit,
           floatHit,
           handleHit: null as WireHandleHit | null,
@@ -1564,11 +1611,12 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
         };
         singleTouch = st;
 
-        // Long-press (300ms):
-        // - On a gate (edit mode): drag to move, OR release without moving to open context menu!
-        // - On a wire (edit mode): drag segment to adjust path, OR release without moving to open context menu!
-        // - On a gate/wire (run mode) or empty canvas: release without moving to open context menu!
+        // Long-press:
+        // - On a gate/wire (300ms): drag to move/adjust (edit mode), open live popup (run mode subcircuit), or release for menu
+        // - On empty canvas (500ms, slightly slower): drag to marquee multi-select, or release without moving to open menu!
         if (!ctx.wiring && !pinHit && !floatHit) {
+          const isEmptyCanvas = !gateHit && !wireHit;
+          const holdDelayMs = isEmptyCanvas ? 500 : 300;
           st.holdTimer = window.setTimeout(() => {
             if (
               singleTouch !== st ||
@@ -1620,6 +1668,10 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
                 cur.onSelect(new Set([gateHit.id]), new Set());
               }
               cur.onOpenLiveSubcircuitPopup(gateHit.id);
+            } else if (isEmptyCanvas) {
+              st.mode = 'marquee-hold';
+              st.marqueeEndWorld = st.startWorld;
+              setTouchHoldMode('marquee-hold');
             } else {
               st.mode = 'context-hold';
               if (gateHit && !cur.selectedGateIds.has(gateHit.id)) {
@@ -1634,7 +1686,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
             } catch {
               // ignore unsupported vibration
             }
-          }, 300);
+          }, holdDelayMs);
         }
       }
     };
@@ -1687,7 +1739,23 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
           }
         }
 
-        if (singleTouch.mode === 'pan') {
+        if (singleTouch.mode === 'marquee-hold') {
+          if (Math.hypot(dxTotal, dyTotal) > 6) {
+            singleTouch.mode = 'marquee';
+          }
+        }
+
+        if (singleTouch.mode === 'marquee') {
+          const worldPt = clientToWorld(t.clientX, t.clientY);
+          updateCoordsDisplay(worldPt);
+          singleTouch.marqueeEndWorld = worldPt;
+          setMarquee({
+            x1: singleTouch.startWorld.x,
+            y1: singleTouch.startWorld.y,
+            x2: worldPt.x,
+            y2: worldPt.y,
+          });
+        } else if (singleTouch.mode === 'pan') {
           const stepDx = t.clientX - singleTouch.lastClientX;
           const stepDy = t.clientY - singleTouch.lastClientY;
           recordPanSample(singleTouch.panSamples, t.clientX, t.clientY, performance.now());
@@ -1853,7 +1921,18 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
         return;
       }
 
-      if (st.mode === 'context-hold') {
+      if (st.mode === 'marquee') {
+        setTouchHoldMode(null);
+        setMarquee(null);
+        const endW = st.marqueeEndWorld ?? st.startWorld;
+        const rect = { x1: st.startWorld.x, y1: st.startWorld.y, x2: endW.x, y2: endW.y };
+        const gHits = gatesInRect(rect, cur.circuit, cur.project);
+        const wHits = wiresInRect(rect, cur.circuit);
+        cur.onSelect(new Set(gHits.map((g) => g.id)), new Set(wHits.map((w) => w.id)));
+        return;
+      }
+
+      if (st.mode === 'marquee-hold' || st.mode === 'context-hold') {
         setTouchHoldMode(null);
         cur.onOpenContextMenu({
           screenX: st.startClientX,
@@ -2195,7 +2274,9 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
             ? '長押し中 — ドラッグで移動 / そのまま離すとメニュー'
             : touchHoldMode === 'wire-hold'
               ? '長押し中 — ドラッグで配線調整 / そのまま離すとメニュー'
-              : '指を離すとメニューを表示します'}
+              : touchHoldMode === 'marquee-hold'
+                ? '長押し中 — ドラッグで範囲選択 / そのまま離すとメニュー'
+                : '指を離すとメニューを表示します'}
         </div>
       )}
 

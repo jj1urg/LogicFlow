@@ -55,36 +55,36 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
     const maxH = Math.max(190, vh - (isShort ? 58 : 96));
 
     if (isShort) {
-      // Smartphone landscape: compact right-aligned popup so parent switches on left stay accessible
+      // Smartphone landscape: centered compact popup
       const w = Math.min(440, Math.max(260, Math.round(vw * 0.54)));
       const h = Math.min(maxH, Math.max(190, Math.round(vh * 0.64)));
       return {
-        x: Math.max(8, vw - w - 10),
-        y: 48,
+        x: Math.max(8, Math.round((vw - w) / 2)),
+        y: Math.max(44, Math.round((vh - h) / 2)),
         w,
         h,
       };
     }
 
     if (isPhonePortrait) {
-      // Smartphone portrait: compact initial size (~44% height) so parent circuit remains visible
+      // Smartphone portrait: centered compact popup
       const w = Math.min(340, Math.max(260, Math.round(vw * 0.84)));
       const h = Math.min(maxH, Math.max(210, Math.round(vh * 0.44)));
       return {
         x: Math.max(8, Math.round((vw - w) / 2)),
-        y: 88,
+        y: Math.max(48, Math.round((vh - h) / 2)),
         w,
         h,
       };
     }
 
     if (isNarrow) {
-      // Tablet portrait (601..900px)
+      // Tablet portrait (601..900px): centered
       const w = Math.min(540, Math.max(320, Math.round(vw * 0.74)));
       const h = Math.min(maxH, Math.max(280, Math.round(vh * 0.48)));
       return {
         x: Math.max(12, Math.round((vw - w) / 2)),
-        y: 88,
+        y: Math.max(48, Math.round((vh - h) / 2)),
         w,
         h,
       };
@@ -125,6 +125,14 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
   const panRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
     null,
   );
+  const mouseHoldTimerRef = useRef<number | null>(null);
+  const clearMouseHoldTimer = useCallback(() => {
+    if (mouseHoldTimerRef.current !== null) {
+      window.clearTimeout(mouseHoldTimerRef.current);
+      mouseHoldTimerRef.current = null;
+    }
+  }, []);
+  useEffect(() => () => clearMouseHoldTimer(), [clearMouseHoldTimer]);
   const dragWinRef = useRef<{
     startX: number;
     startY: number;
@@ -449,7 +457,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
       }
     };
 
-    // Unified 1-finger (pan + inertia / double-tap subcircuit dive) & 2-finger (pinch + pan) touch controller
+    // Unified 1-finger (pan + inertia / double-tap & long-press subcircuit dive) & 2-finger (pinch + pan) touch controller
     let pinchState: { dist: number; cx: number; cy: number } | null = null;
     let singleTouch: {
       startX: number;
@@ -457,15 +465,25 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
       lastX: number;
       lastY: number;
       moved: boolean;
+      liveOpened: boolean;
+      holdTimer: number | null;
       panSamples: PanSample[];
     } | null = null;
     let lastTapInfo: { ts: number; gateId: string } | null = null;
+
+    const clearTouchHoldTimer = () => {
+      if (singleTouch?.holdTimer != null) {
+        window.clearTimeout(singleTouch.holdTimer);
+        singleTouch.holdTimer = null;
+      }
+    };
 
     const onTouchStart = (e: TouchEvent) => {
       // Block iOS Safari full-canvas blue tap flash, callout, and page bounce
       e.preventDefault();
       stopInertia();
       if (e.touches.length === 2) {
+        clearTouchHoldTimer();
         singleTouch = null;
         const [t1, t2] = [e.touches[0], e.touches[1]];
         pinchState = {
@@ -478,14 +496,42 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
       if (e.touches.length === 1) {
         pinchState = null;
         const t = e.touches[0];
-        singleTouch = {
+        const st = {
           startX: t.clientX,
           startY: t.clientY,
           lastX: t.clientX,
           lastY: t.clientY,
           moved: false,
+          liveOpened: false,
+          holdTimer: null as number | null,
           panSamples: [{ x: t.clientX, y: t.clientY, t: performance.now() }],
         };
+        singleTouch = st;
+
+        // Long-press (300ms) on a child SUBCIRCUIT dives directly into it (matching top-level canvas!)
+        const curResolved = resolvedRef.current;
+        if (curResolved) {
+          const world = screenToWorld(clientToCanvasPt(t.clientX, t.clientY), viewportRef.current);
+          const gate = hitTestGate(world, curResolved.circuit, projectRef.current);
+          if (gate?.type === 'SUBCIRCUIT' && gate.props.subcircuitId) {
+            const subDoc = projectRef.current.circuits[gate.props.subcircuitId];
+            if (subDoc && !subDoc.isStub) {
+              const targetGateId = gate.id;
+              st.holdTimer = window.setTimeout(() => {
+                if (singleTouch !== st || st.moved) return;
+                st.holdTimer = null;
+                st.liveOpened = true;
+                lastTapInfo = null;
+                navCtxRef.current.onChangeGatePath([...navCtxRef.current.gatePath, targetGateId]);
+                try {
+                  navigator.vibrate?.(18);
+                } catch {
+                  // ignore unsupported vibration
+                }
+              }, 300);
+            }
+          }
+        }
       }
     };
 
@@ -514,11 +560,13 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
       }
       if (e.touches.length === 1 && singleTouch) {
         e.preventDefault();
+        if (singleTouch.liveOpened) return;
         const t = e.touches[0];
         if (
           !singleTouch.moved &&
           Math.hypot(t.clientX - singleTouch.startX, t.clientY - singleTouch.startY) > 6
         ) {
+          clearTouchHoldTimer();
           singleTouch.moved = true;
         }
         if (singleTouch.moved) {
@@ -547,6 +595,8 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
           lastX: rem.clientX,
           lastY: rem.clientY,
           moved: true,
+          liveOpened: false,
+          holdTimer: null,
           panSamples: [{ x: rem.clientX, y: rem.clientY, t: performance.now() }],
         };
         return;
@@ -555,8 +605,9 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
       if (e.touches.length > 0) return;
 
       const st = singleTouch;
+      clearTouchHoldTimer();
       singleTouch = null;
-      if (!st) return;
+      if (!st || st.liveOpened) return;
       if (st.moved) {
         const vel = computeTouchPanVelocity(st.panSamples, performance.now());
         if (vel.x !== 0 || vel.y !== 0) {
@@ -587,6 +638,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
     };
 
     const onTouchCancel = () => {
+      clearTouchHoldTimer();
       pinchState = null;
       singleTouch = null;
       stopInertia();
@@ -600,6 +652,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
     canvas.addEventListener('touchend', onTouchEnd);
     canvas.addEventListener('touchcancel', onTouchCancel);
     return () => {
+      clearTouchHoldTimer();
       stopInertia();
       canvas.removeEventListener('wheel', onWheel);
       canvas.removeEventListener('gesturestart', onGestureStart);
@@ -636,12 +689,38 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (e.button !== 0 && e.button !== 1) return;
     e.preventDefault();
+    clearMouseHoldTimer();
     panRef.current = {
       startX: e.clientX,
       startY: e.clientY,
       origX: viewportRef.current.x,
       origY: viewportRef.current.y,
     };
+
+    // Mouse long-press (320ms) on a child SUBCIRCUIT dives into it (matching main canvas behavior)
+    if (e.button === 0 && canvasRef.current) {
+      const canvas = canvasRef.current;
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = rect.width > 0 && canvas.clientWidth > 0 ? canvas.clientWidth / rect.width : 1;
+      const scaleY =
+        rect.height > 0 && canvas.clientHeight > 0 ? canvas.clientHeight / rect.height : 1;
+      const world = screenToWorld(
+        { x: (e.clientX - rect.left) * scaleX, y: (e.clientY - rect.top) * scaleY },
+        viewportRef.current,
+      );
+      const gate = hitTestGate(world, circuit, project);
+      if (gate?.type === 'SUBCIRCUIT' && gate.props.subcircuitId) {
+        const subDoc = project.circuits[gate.props.subcircuitId];
+        if (subDoc && !subDoc.isStub) {
+          const targetId = gate.id;
+          mouseHoldTimerRef.current = window.setTimeout(() => {
+            mouseHoldTimerRef.current = null;
+            panRef.current = null;
+            navCtxRef.current.onChangeGatePath([...navCtxRef.current.gatePath, targetId]);
+          }, 320);
+        }
+      }
+    }
   };
 
   const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -649,6 +728,9 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
     if (!canvas) return;
     if (panRef.current) {
       const p = panRef.current;
+      if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) > 5) {
+        clearMouseHoldTimer();
+      }
       viewportRef.current = {
         ...viewportRef.current,
         x: p.origX + (e.clientX - p.startX),
@@ -672,10 +754,12 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
   };
 
   const handleCanvasMouseUp = () => {
+    clearMouseHoldTimer();
     panRef.current = null;
   };
 
   const handleCanvasDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    clearMouseHoldTimer();
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -824,6 +908,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
               onMouseMove={handleCanvasMouseMove}
               onMouseUp={handleCanvasMouseUp}
               onMouseLeave={() => {
+                clearMouseHoldTimer();
                 panRef.current = null;
                 setHoveredPin(null);
                 setHoveredGateId(null);
@@ -832,7 +917,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
             />
             <div className="live-popup-hint">
               親回路を操作するとリアルタイム反映 · ドラッグ移動 / ホイール拡大縮小 /
-              子モジュールをダブルクリックで潜入
+              子モジュールをダブルクリック・長押しで潜入
             </div>
           </>
         )}

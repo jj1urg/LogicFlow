@@ -6,6 +6,22 @@
 
 ---
 
+## 2026-12-03 — v0.25-r3.0 順序回路リセット初期値の負論理化・スマホ操作拡張（差し替え案内 / 長押し範囲選択 / ポップアップ中央＆長押し潜入）＆ HDL 多ビット並列データパス直線化
+
+### 実施内容
+
+- **エッジトリガ順序回路のリセット極性デフォルトをアクティブローへ変更** (`src/core/catalog.ts`, `docs/features.md`):
+  - `D_FF` / `JK_FF` / `T_FF` / `REGISTER` / `COUNTER` / `SHIFT_REG` の `defaultProps` に `resetActiveLow: true` を設定し、新規配置時は `~{RST}` / `~{CLR}`（負論理）を標準としました（既存保存ファイルや HDL インポート時の正論理リセットとの互換性は維持）。
+- **スマートフォン／タッチ操作の 4 項目を強化** (`src/App.tsx`, `src/components/CircuitCanvas.tsx`, `src/components/LiveSubcircuitPopup.tsx`):
+  - パレット長押しドラッグ中のポインタ座標 (`dragCursor`) を `CircuitCanvas` へ連携し、既存コンポーネント上へ重ねた際にデスクトップ D&D と同様の **差し替えハイライト＆案内表示** が出るようにしました。
+  - キャンバスの何もない空き領域を **約 0.5 秒（500ms）長押し** してから指をドラッグすると矩形範囲選択（マーキー複数選択）ができるようにしました（動かさず離した場合は従来通りメニュー表示）。
+  - ライブ内部拡大表示ポップアップの初期表示位置を、スマートフォン縦向き／横向き・タブレット狭幅画面でも **画面中央** になるよう変更しました。
+  - ライブ内部拡大表示ポップアップ内の入れ子サブモジュールでも、ダブルクリック／ダブルタップに加えて **長押し（タッチ 300ms / マウス 320ms）** でさらに内部へ潜入できるようにしました。
+- **HDL 自動配置での多ビット並列データパス直線化（`adc_test.v` の I/Q 段差解消）** (`src/core/hdl.ts`):
+  - Sugiyama 配置のエッジ重み計算で、`CONST` 定数タイオフ辺および制御／ハンドシェイク系ピン（`tvalid` / `tready` / `valid` / `strobe` / `en` 等や多ビット入力を持つブロックへの 1bit 制御入力）を低重み化しました。これにより `adc_test.v` で I 系統 (`SEXT → cic_compiler_0 → fir_compiler_0 → I_n`) と Q 系統 (`SEXT → cic_compiler_1 → fir_compiler_1`) が段々にならず上下 2 本のまっすぐな横列に並ぶようになりました。
+- **テスト更新** (`tests/layout_routing_quality.test.ts`, `tests/catalog_routing_hittest.test.ts`):
+  - 順序回路 6 種の `resetActiveLow` デフォルト検証と、`adc_test.v` の I/Q 並列データパス水平整列の回帰テストを追加しました。
+
 ## 2026-12-02 — v0.25-r2.0 `SEXT`/`ZEXT` 描画重なり解消・スマホ操作改善 ＆ HDL 自動配置・グローバル配線の汎用洗練
 
 ### 実施内容

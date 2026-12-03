@@ -821,6 +821,7 @@ export const App: React.FC = () => {
                   onOpenContextMenu={setContextMenu}
                   onChangeInputMode={(mode) => store.updateSettings({ inputMode: mode })}
                   draggingGate={draggingGate}
+                  dragCursor={dragCursor}
                   onDragOverCanvasChange={setDragOverCanvas}
                   onDropComplete={handleEndDragGate}
                   viewportRef={viewportRef}
