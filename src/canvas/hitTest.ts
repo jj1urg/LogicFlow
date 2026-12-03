@@ -14,6 +14,71 @@ export interface PanSample {
   t: number;
 }
 
+export interface WheelPanSample {
+  /** Viewport translation delta applied on this wheel event (i.e. -deltaX, -deltaY) */
+  dx: number;
+  dy: number;
+  t: number;
+}
+
+/**
+ * Estimate trackpad pan release velocity (px/ms) when `wheel` events stop arriving.
+ *
+ * - On environments without native wheel momentum (Linux, Windows Precision Touchpad, or
+ *   when browser momentum cuts off abruptly), events stop while speed is still high and
+ *   this returns a smooth glide velocity for software inertia.
+ * - On environments with native OS momentum (macOS), decaying events continue until tail
+ *   speed drops near zero, returning { x: 0, y: 0 } so native momentum is never doubled.
+ * - Discrete single-notch mouse wheel ticks (< 3 samples) always return { x: 0, y: 0 }.
+ */
+export function computeWheelPanVelocity(
+  samples: WheelPanSample[],
+  now: number,
+  maxSpeedPxPerMs = 2.8,
+  minSpeedPxPerMs = 0.22,
+): Point {
+  if (samples.length < 3) return { x: 0, y: 0 };
+  const last = samples[samples.length - 1];
+  if (now - last.t > 120) return { x: 0, y: 0 };
+
+  let startIdx = samples.length - 1;
+  while (startIdx > 0 && last.t - samples[startIdx - 1].t <= 65) {
+    startIdx--;
+  }
+  const windowCount = samples.length - startIdx;
+  if (windowCount < 3) return { x: 0, y: 0 };
+
+  const refTime = startIdx > 0 ? samples[startIdx - 1].t : samples[startIdx].t;
+  const spanMs = last.t - refTime;
+  if (spanMs < 14) return { x: 0, y: 0 };
+
+  let sumDx = 0;
+  let sumDy = 0;
+  const sumStart = startIdx > 0 ? startIdx : startIdx + 1;
+  for (let i = sumStart; i < samples.length; i++) {
+    sumDx += samples[i].dx;
+    sumDy += samples[i].dy;
+  }
+
+  let vx = sumDx / spanMs;
+  let vy = sumDy / spanMs;
+  const avgSpeed = Math.hypot(vx, vy);
+  if (avgSpeed < minSpeedPxPerMs) return { x: 0, y: 0 };
+
+  // Guard against double-inertia when native OS momentum already decayed near zero
+  const tailPrev = samples[samples.length - 2];
+  const tailDt = Math.max(8, last.t - tailPrev.t);
+  const tailSpeed = Math.hypot(last.dx, last.dy) / tailDt;
+  if (tailSpeed < minSpeedPxPerMs * 0.85) return { x: 0, y: 0 };
+
+  if (avgSpeed > maxSpeedPxPerMs) {
+    const s = maxSpeedPxPerMs / avgSpeed;
+    vx *= s;
+    vy *= s;
+  }
+  return { x: vx, y: vy };
+}
+
 /**
  * Estimate throw velocity (px/ms) from recent touch pan samples over a short trailing window.
  * Returns zero if the finger paused (> 80ms) before lift or moved slower than the threshold.

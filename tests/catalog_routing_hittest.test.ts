@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { getTextCounterRotationDeg } from '../src/canvas/renderer';
 import {
   computeTouchPanVelocity,
+  computeWheelPanVelocity,
   gatesInRect,
   getFloatingWireEndpoints,
   hitTestFloatingWireEnd,
@@ -1169,5 +1170,51 @@ describe('Canvas Hit-Testing & Viewport Coordinate Transforms', () => {
     expect(getTextCounterRotationDeg(180, 'no-upside-down')).toBe(180);
     expect(getTextCounterRotationDeg(270, 'no-upside-down')).toBe(0);
     expect(getTextCounterRotationDeg(-180, 'no-upside-down')).toBe(180);
+  });
+
+  it('computes adaptive trackpad wheel pan inertia velocity without doubling native OS momentum', () => {
+    // 1. Abrupt finger lift at high speed (no native OS wheel momentum) -> smooth inertia glide velocity
+    const vFlick = computeWheelPanVelocity(
+      [
+        { dx: -14, dy: -7, t: 100 },
+        { dx: -14, dy: -7, t: 112 },
+        { dx: -14, dy: -7, t: 124 },
+        { dx: -14, dy: -7, t: 136 },
+        { dx: -14, dy: -7, t: 148 },
+      ],
+      196,
+    );
+    expect(vFlick.x).toBeLessThan(-1.0);
+    expect(vFlick.y).toBeLessThan(-0.5);
+    expect(Math.abs(vFlick.x / vFlick.y - 2.0)).toBeLessThan(0.05);
+
+    // 2. Native OS momentum tail already decelerated near zero -> returns {0, 0} (never double-fires)
+    const vMacTail = computeWheelPanVelocity(
+      [
+        { dx: -10, dy: 0, t: 100 },
+        { dx: -6, dy: 0, t: 114 },
+        { dx: -3, dy: 0, t: 128 },
+        { dx: -1, dy: 0, t: 142 },
+        { dx: -0.5, dy: 0, t: 156 },
+      ],
+      204,
+    );
+    expect(vMacTail).toEqual({ x: 0, y: 0 });
+
+    // 3. Single discrete mouse-wheel tick (< 3 samples) -> zero inertia
+    expect(computeWheelPanVelocity([{ dx: -30, dy: 0, t: 100 }], 148)).toEqual({ x: 0, y: 0 });
+
+    // 4. Slow precise trackpad positioning -> zero unintended drift
+    expect(
+      computeWheelPanVelocity(
+        [
+          { dx: -1, dy: 0, t: 100 },
+          { dx: -1, dy: 0, t: 116 },
+          { dx: -1, dy: 0, t: 132 },
+          { dx: -1, dy: 0, t: 148 },
+        ],
+        196,
+      ),
+    ).toEqual({ x: 0, y: 0 });
   });
 });

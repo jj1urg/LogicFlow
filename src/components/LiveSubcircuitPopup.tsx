@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, ExternalLink, Maximize2, Minus, Move, Plus, Radio, X } from 'lucide-react';
 import {
   computeTouchPanVelocity,
+  computeWheelPanVelocity,
   hitTestGate,
   hitTestPin,
   PanSample,
@@ -9,6 +10,7 @@ import {
   screenToWorld,
   stepInertiaVelocity,
   Viewport,
+  WheelPanSample,
 } from '../canvas/hitTest';
 import { renderCanvas } from '../canvas/renderer';
 import { getGateBounds, resolveCircuitSymbolPins } from '../core/catalog';
@@ -345,6 +347,38 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
       setRenderTick((t) => t + 1);
     };
 
+    let wheelPanSamples: WheelPanSample[] = [];
+    let wheelInertiaTimer: number | null = null;
+    const clearWheelInertia = () => {
+      if (wheelInertiaTimer !== null) {
+        window.clearTimeout(wheelInertiaTimer);
+        wheelInertiaTimer = null;
+      }
+      wheelPanSamples = [];
+    };
+
+    const recordTrackpadPanWheel = (panDx: number, panDy: number, now: number) => {
+      if (wheelInertiaTimer !== null) {
+        window.clearTimeout(wheelInertiaTimer);
+        wheelInertiaTimer = null;
+      }
+      wheelPanSamples.push({ dx: panDx, dy: panDy, t: now });
+      while (
+        wheelPanSamples.length > 12 ||
+        (wheelPanSamples.length > 2 && now - wheelPanSamples[0].t > 120)
+      ) {
+        wheelPanSamples.shift();
+      }
+      wheelInertiaTimer = window.setTimeout(() => {
+        wheelInertiaTimer = null;
+        const vel = computeWheelPanVelocity(wheelPanSamples, performance.now());
+        wheelPanSamples = [];
+        if (vel.x !== 0 || vel.y !== 0) {
+          startInertia(vel.x, vel.y);
+        }
+      }, 48);
+    };
+
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       stopInertia();
@@ -353,9 +387,11 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
       const dx = e.deltaX * scale;
       const dy = e.deltaY * scale;
       const mode = inputModeRef.current;
+      const now = performance.now();
 
       // 1. Trackpad pinch-to-zoom (Ctrl+Wheel) or Meta+Wheel -> Always zoom popup canvas
       if (e.ctrlKey || e.metaKey) {
+        clearWheelInertia();
         const factor = Math.max(0.75, Math.min(1.35, Math.exp(-dy * 0.01)));
         zoomAtClientPt(e.clientX, e.clientY, factor);
         return;
@@ -364,11 +400,13 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
       // 2. Explicit Trackpad mode -> 2-finger scroll always pans
       if (mode === 'trackpad') {
         panBy(dx, dy);
+        recordTrackpadPanWheel(-dx, -dy, now);
         return;
       }
 
       // 3. Explicit Mouse mode -> Wheel zooms (Shift+Wheel pans horizontally)
       if (mode === 'mouse') {
+        clearWheelInertia();
         if (e.shiftKey) {
           panBy(dx || dy, 0);
           return;
@@ -379,16 +417,17 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
       }
 
       // 4. Auto mode: match CircuitCanvas heuristic so 2-finger vertical scroll never triggers zoom!
-      const now = performance.now();
       const looksLikeTrackpad =
         Math.abs(e.deltaX) > 0 ||
-        (e.deltaMode === 0 && (!Number.isInteger(e.deltaY) || Math.abs(e.deltaY) < 42)) ||
-        now - lastTrackpadTsRef.current < 350;
+        (e.deltaMode === 0 && (!Number.isInteger(e.deltaY) || Math.abs(e.deltaY) < 48)) ||
+        now - lastTrackpadTsRef.current < 600;
 
       if (looksLikeTrackpad) {
         lastTrackpadTsRef.current = now;
         panBy(dx, dy);
+        recordTrackpadPanWheel(-dx, -dy, now);
       } else {
+        clearWheelInertia();
         const factor = dy < 0 ? 1.12 : 1 / 1.12;
         zoomAtClientPt(e.clientX, e.clientY, factor);
       }
@@ -439,6 +478,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
     let lastGestureScale = 1;
     const onGestureStart = (e: Event) => {
       e.preventDefault();
+      clearWheelInertia();
       stopInertia();
       lastGestureScale = 1;
     };
@@ -481,6 +521,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
     const onTouchStart = (e: TouchEvent) => {
       // Block iOS Safari full-canvas blue tap flash, callout, and page bounce
       e.preventDefault();
+      clearWheelInertia();
       stopInertia();
       if (e.touches.length === 2) {
         clearTouchHoldTimer();
@@ -652,6 +693,7 @@ export const LiveSubcircuitPopup: React.FC<LiveSubcircuitPopupProps> = ({
     canvas.addEventListener('touchend', onTouchEnd);
     canvas.addEventListener('touchcancel', onTouchCancel);
     return () => {
+      clearWheelInertia();
       clearTouchHoldTimer();
       stopInertia();
       canvas.removeEventListener('wheel', onWheel);

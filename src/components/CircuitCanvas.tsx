@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Maximize2, Mouse, Sparkles, Touchpad, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   computeTouchPanVelocity,
+  computeWheelPanVelocity,
   FloatingWireEndHit,
   gatesInRect,
   hitTestFloatingWireEnd,
@@ -15,6 +16,7 @@ import {
   screenToWorld,
   stepInertiaVelocity,
   Viewport,
+  WheelPanSample,
   WireHandleHit,
   WireHit,
   wiresInRect,
@@ -1269,64 +1271,111 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
       });
     };
 
+    // Adaptive trackpad wheel-pan inertia state (activates seamlessly when OS/browser doesn't emit native momentum)
+    let wheelPanSamples: WheelPanSample[] = [];
+    let wheelInertiaTimer: number | null = null;
+    const clearWheelInertia = () => {
+      if (wheelInertiaTimer !== null) {
+        window.clearTimeout(wheelInertiaTimer);
+        wheelInertiaTimer = null;
+      }
+      wheelPanSamples = [];
+    };
+
+    const recordTrackpadPanWheel = (panDx: number, panDy: number, now: number) => {
+      if (wheelInertiaTimer !== null) {
+        window.clearTimeout(wheelInertiaTimer);
+        wheelInertiaTimer = null;
+      }
+      wheelPanSamples.push({ dx: panDx, dy: panDy, t: now });
+      while (
+        wheelPanSamples.length > 12 ||
+        (wheelPanSamples.length > 2 && now - wheelPanSamples[0].t > 120)
+      ) {
+        wheelPanSamples.shift();
+      }
+      wheelInertiaTimer = window.setTimeout(() => {
+        wheelInertiaTimer = null;
+        const vel = computeWheelPanVelocity(wheelPanSamples, performance.now());
+        wheelPanSamples = [];
+        if (vel.x !== 0 || vel.y !== 0) {
+          startInertia(vel.x, vel.y);
+        }
+      }, 48);
+    };
+
     const onWheel = (e: WheelEvent) => {
       // Stop browser pinch-zoom and overscroll navigation inside the canvas
       e.preventDefault();
-      stopInertia();
+      stopInertia(false);
 
       const scale = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 400 : 1;
       const dx = e.deltaX * scale;
       const dy = e.deltaY * scale;
       const mode = inputModeRef.current;
+      const now = performance.now();
+
+      const updateWheelCoords = () => {
+        const rect = canvas.getBoundingClientRect();
+        updateCoordsDisplay(
+          screenToWorld({ x: e.clientX - rect.left, y: e.clientY - rect.top }, vpStateRef.current),
+        );
+      };
 
       // 1. Trackpad pinch-to-zoom (Ctrl+Wheel in Chromium/Firefox/Edge) or Meta+Wheel -> Always zoom canvas
       if (e.ctrlKey || e.metaKey) {
+        clearWheelInertia();
         const factor = Math.max(0.75, Math.min(1.35, Math.exp(-dy * 0.01)));
         zoomAtScreenPt(e.clientX, e.clientY, factor);
+        updateWheelCoords();
         return;
       }
 
       // 2. Explicit Trackpad mode -> 2-finger scroll always pans
       if (mode === 'trackpad') {
         scheduleVpUpdate((prev) => ({ ...prev, x: prev.x - dx, y: prev.y - dy }));
+        recordTrackpadPanWheel(-dx, -dy, now);
+        updateWheelCoords();
         return;
       }
 
       // 3. Explicit Mouse mode -> Wheel zooms (Shift+Wheel pans horizontally)
       if (mode === 'mouse') {
+        clearWheelInertia();
         if (e.shiftKey) {
           scheduleVpUpdate((prev) => ({ ...prev, x: prev.x - (dx || dy) }));
+          updateWheelCoords();
           return;
         }
         const factor = dy < 0 ? 1.12 : 1 / 1.12;
         zoomAtScreenPt(e.clientX, e.clientY, factor);
+        updateWheelCoords();
         return;
       }
 
       // 4. Auto mode: heuristically distinguish trackpad 2-finger pan vs discrete mouse wheel zoom
-      const now = performance.now();
       const looksLikeTrackpad =
         Math.abs(e.deltaX) > 0 ||
-        (e.deltaMode === 0 && (!Number.isInteger(e.deltaY) || Math.abs(e.deltaY) < 42)) ||
-        now - lastTrackpadTsRef.current < 350;
+        (e.deltaMode === 0 && (!Number.isInteger(e.deltaY) || Math.abs(e.deltaY) < 48)) ||
+        now - lastTrackpadTsRef.current < 600;
 
       if (looksLikeTrackpad) {
         lastTrackpadTsRef.current = now;
         scheduleVpUpdate((prev) => ({ ...prev, x: prev.x - dx, y: prev.y - dy }));
+        recordTrackpadPanWheel(-dx, -dy, now);
       } else {
+        clearWheelInertia();
         const factor = dy < 0 ? 1.12 : 1 / 1.12;
         zoomAtScreenPt(e.clientX, e.clientY, factor);
       }
-      const rect = canvas.getBoundingClientRect();
-      updateCoordsDisplay(
-        screenToWorld({ x: e.clientX - rect.left, y: e.clientY - rect.top }, vpStateRef.current),
-      );
+      updateWheelCoords();
     };
 
     // Safari / WebKit trackpad pinch gesture events
     let lastGestureScale = 1;
     const onGestureStart = (e: Event) => {
       e.preventDefault();
+      clearWheelInertia();
       stopInertia();
       lastGestureScale = 1;
     };
@@ -1357,7 +1406,10 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
         }
       }
     };
-    stopInertiaRef.current = () => stopInertia(true);
+    stopInertiaRef.current = () => {
+      clearWheelInertia();
+      stopInertia(true);
+    };
 
     const startInertia = (initVx: number, initVy: number) => {
       stopInertia(false);
@@ -1488,6 +1540,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
       }
       // Prevent iOS Safari full-canvas blue tap flash, text/image callout, and page pull-to-refresh
       e.preventDefault();
+      clearWheelInertia();
       stopInertia();
 
       if (e.touches.length === 2) {
@@ -2162,6 +2215,7 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
     canvas.addEventListener('touchcancel', onTouchCancel);
 
     return () => {
+      clearWheelInertia();
       stopInertia(false);
       stopInertiaRef.current = () => {};
       cancelSingleTouch();
