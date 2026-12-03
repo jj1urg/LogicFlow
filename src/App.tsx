@@ -35,6 +35,30 @@ import {
 import { GateInstance, GateType, Point, ProjectDocument, Wire } from './core/types';
 import { useProjectStore } from './store/useProjectStore';
 
+const LEFT_SIDEBAR_MIN_W = 248;
+const RIGHT_SIDEBAR_MIN_W = 272;
+const SIDEBAR_MAX_W = 560;
+const LEFT_SIDEBAR_STORAGE_KEY = 'logicflow:leftSidebarWidth';
+const RIGHT_SIDEBAR_STORAGE_KEY = 'logicflow:rightSidebarWidth';
+
+function getSidebarMaxWidth(minWidth: number): number {
+  if (typeof window === 'undefined') return SIDEBAR_MAX_W;
+  return Math.max(minWidth, Math.min(SIDEBAR_MAX_W, Math.round(window.innerWidth * 0.42)));
+}
+
+function loadSidebarWidth(key: string, minWidth: number): number {
+  if (typeof window === 'undefined') return minWidth;
+  try {
+    const raw = Number(localStorage.getItem(key));
+    if (Number.isFinite(raw) && raw >= minWidth) {
+      return Math.min(getSidebarMaxWidth(minWidth), Math.round(raw));
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return minWidth;
+}
+
 const DragSymbolOverlay: React.FC<{
   payload: DragGatePayload;
   clientX: number;
@@ -132,7 +156,96 @@ export const App: React.FC = () => {
   const [rightSidebarOpen, setRightSidebarOpen] = useState(() =>
     typeof window !== 'undefined' ? !window.matchMedia(TOUCH_UI_QUERY).matches : true,
   );
+  const [leftSidebarWidth, setLeftSidebarWidth] = useState<number>(() =>
+    loadSidebarWidth(LEFT_SIDEBAR_STORAGE_KEY, LEFT_SIDEBAR_MIN_W),
+  );
+  const [rightSidebarWidth, setRightSidebarWidth] = useState<number>(() =>
+    loadSidebarWidth(RIGHT_SIDEBAR_STORAGE_KEY, RIGHT_SIDEBAR_MIN_W),
+  );
+  const [resizingSidebar, setResizingSidebar] = useState<'left' | 'right' | null>(null);
+  const sidebarResizeRef = useRef<{
+    side: 'left' | 'right';
+    startX: number;
+    startWidth: number;
+  } | null>(null);
   const canvasHostRef = useRef<HTMLDivElement>(null);
+
+  // Persist desktop sidebar widths when not actively dragging
+  useEffect(() => {
+    if (resizingSidebar) return;
+    try {
+      localStorage.setItem(LEFT_SIDEBAR_STORAGE_KEY, String(leftSidebarWidth));
+      localStorage.setItem(RIGHT_SIDEBAR_STORAGE_KEY, String(rightSidebarWidth));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [leftSidebarWidth, rightSidebarWidth, resizingSidebar]);
+
+  // Keep desktop sidebar widths clamped if the browser window shrinks
+  useEffect(() => {
+    const onResize = () => {
+      const leftMax = getSidebarMaxWidth(LEFT_SIDEBAR_MIN_W);
+      const rightMax = getSidebarMaxWidth(RIGHT_SIDEBAR_MIN_W);
+      setLeftSidebarWidth((w) => Math.max(LEFT_SIDEBAR_MIN_W, Math.min(leftMax, w)));
+      setRightSidebarWidth((w) => Math.max(RIGHT_SIDEBAR_MIN_W, Math.min(rightMax, w)));
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const startSidebarResize = useCallback(
+    (side: 'left' | 'right', e: React.MouseEvent) => {
+      if (isTouchUi) return;
+      e.preventDefault();
+      sidebarResizeRef.current = {
+        side,
+        startX: e.clientX,
+        startWidth: side === 'left' ? leftSidebarWidth : rightSidebarWidth,
+      };
+      setResizingSidebar(side);
+    },
+    [isTouchUi, leftSidebarWidth, rightSidebarWidth],
+  );
+
+  const resetSidebarWidth = useCallback((side: 'left' | 'right') => {
+    if (side === 'left') setLeftSidebarWidth(LEFT_SIDEBAR_MIN_W);
+    else setRightSidebarWidth(RIGHT_SIDEBAR_MIN_W);
+  }, []);
+
+  useEffect(() => {
+    if (!resizingSidebar) return;
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMove = (e: MouseEvent) => {
+      const drag = sidebarResizeRef.current;
+      if (!drag) return;
+      const minW = drag.side === 'left' ? LEFT_SIDEBAR_MIN_W : RIGHT_SIDEBAR_MIN_W;
+      const maxW = getSidebarMaxWidth(minW);
+      const delta = drag.side === 'left' ? e.clientX - drag.startX : drag.startX - e.clientX;
+      const next = Math.max(minW, Math.min(maxW, Math.round(drag.startWidth + delta)));
+      if (drag.side === 'left') setLeftSidebarWidth(next);
+      else setRightSidebarWidth(next);
+    };
+
+    const onUp = () => {
+      sidebarResizeRef.current = null;
+      setResizingSidebar(null);
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+    };
+  }, [resizingSidebar]);
 
   // Track touch/tablet UI vs narrow width independently so iPad landscape keeps touch drawers AND right-side HDL docking
   useEffect(() => {
@@ -735,7 +848,12 @@ export const App: React.FC = () => {
           />
         )}
 
-        <div className={`sidebar-slot sidebar-left ${leftSidebarOpen ? 'open' : 'closed'}`}>
+        <div
+          className={`sidebar-slot sidebar-left ${leftSidebarOpen ? 'open' : 'closed'} ${
+            resizingSidebar === 'left' ? 'is-resizing' : ''
+          }`}
+          style={{ '--left-sidebar-w': `${leftSidebarWidth}px` } as React.CSSProperties}
+        >
           <ComponentPalette
             project={project}
             editLocked={editLocked}
@@ -767,8 +885,24 @@ export const App: React.FC = () => {
               store.deleteHdlProject(pid);
             }}
             onSetHdlTopModule={store.setHdlProjectTopModule}
+            onReorderCustomModules={store.reorderCustomModules}
+            onReorderHdlProjects={store.reorderHdlProjects}
           />
         </div>
+
+        {!isTouchUi && leftSidebarOpen && (
+          <div
+            className={`sidebar-resize-handle sidebar-resize-left ${
+              resizingSidebar === 'left' ? 'active' : ''
+            }`}
+            onMouseDown={(e) => startSidebarResize('left', e)}
+            onDoubleClick={() => resetSidebarWidth('left')}
+            title="ドラッグでパーツパレット幅を変更（ダブルクリックで最小幅に戻す）"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="パーツパレットの幅を変更"
+          />
+        )}
 
         <div className={`workspace-center ${hdlDockPos === 'right' ? 'dock-row' : 'dock-col'}`}>
           <div ref={canvasHostRef} className="workspace-canvas-col">
@@ -937,7 +1071,26 @@ export const App: React.FC = () => {
           )}
         </div>
 
-        <div className={`sidebar-slot sidebar-right ${rightSidebarOpen ? 'open' : 'closed'}`}>
+        {!isTouchUi && rightSidebarOpen && (
+          <div
+            className={`sidebar-resize-handle sidebar-resize-right ${
+              resizingSidebar === 'right' ? 'active' : ''
+            }`}
+            onMouseDown={(e) => startSidebarResize('right', e)}
+            onDoubleClick={() => resetSidebarWidth('right')}
+            title="ドラッグでインスペクタ幅を変更（ダブルクリックで最小幅に戻す）"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="インスペクタの幅を変更"
+          />
+        )}
+
+        <div
+          className={`sidebar-slot sidebar-right ${rightSidebarOpen ? 'open' : 'closed'} ${
+            resizingSidebar === 'right' ? 'is-resizing' : ''
+          }`}
+          style={{ '--right-sidebar-w': `${rightSidebarWidth}px` } as React.CSSProperties}
+        >
           <InspectorPanel
             project={project}
             circuit={activeCircuit}

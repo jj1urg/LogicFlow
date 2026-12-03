@@ -546,6 +546,49 @@ export function getInterfaceTotalWidth(props: GateProps): number {
   );
 }
 
+export const MAX_SPLITTER_BRANCHES = 16;
+export const MAX_SPLITTER_TOTAL_BITS = 64;
+
+export interface SplitterSliceInfo {
+  index: number;
+  width: number;
+  lsb: number;
+  msb: number;
+  label: string;
+}
+
+/** Sanitize splitter branch widths to valid positive integers (<= 16 branches, total <= 64 bits). */
+export function normalizeSplitWidths(widths: number[]): number[] {
+  const cleaned: number[] = [];
+  let total = 0;
+  for (const raw of widths.slice(0, MAX_SPLITTER_BRANCHES)) {
+    const remaining = MAX_SPLITTER_TOTAL_BITS - total;
+    if (remaining <= 0) break;
+    const w = Math.max(1, Math.min(remaining, Math.round(raw) || 1));
+    cleaned.push(w);
+    total += w;
+  }
+  return cleaned.length > 0 ? cleaned : [1];
+}
+
+/** Compute LSB-to-MSB bit slice ranges for each splitter branch. */
+export function getSplitterSlices(widths: number[]): SplitterSliceInfo[] {
+  const safe = normalizeSplitWidths(widths);
+  let cursor = 0;
+  return safe.map((w, idx) => {
+    const lsb = cursor;
+    const msb = cursor + w - 1;
+    cursor += w;
+    return {
+      index: idx,
+      width: w,
+      lsb,
+      msb,
+      label: w === 1 ? `[${lsb}]` : `[${msb}:${lsb}]`,
+    };
+  });
+}
+
 export function getMuxConfig(p: GateProps): { channels: number; selectBits: number } {
   if (p.inputCount !== undefined) {
     const channels = Math.max(2, Math.min(16, p.inputCount));

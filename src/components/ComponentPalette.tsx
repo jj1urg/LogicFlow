@@ -2,10 +2,12 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   ExternalLink,
   FileCode2,
   FolderGit2,
   GitFork,
+  GripVertical,
   Layers,
   List,
   PanelLeft,
@@ -16,6 +18,7 @@ import {
 } from 'lucide-react';
 import { CATEGORY_LABELS, GATE_CATALOG } from '../core/catalog';
 import { buildHdlModuleTree, HdlModuleTreeNode } from '../core/hdl';
+import { sortIdsByOrder } from '../core/tabs';
 import { CircuitDocument, GateCategory, GateType, ProjectDocument } from '../core/types';
 
 export interface DragGatePayload {
@@ -39,6 +42,16 @@ interface ComponentPaletteProps {
   onDeleteModule: (circuitId: string) => void;
   onDeleteHdlProject: (hdlProjectId: string) => void;
   onSetHdlTopModule: (hdlProjectId: string, circuitId: string) => void;
+  onReorderCustomModules: (
+    fromCircuitId: string,
+    toCircuitId: string,
+    position: 'before' | 'after',
+  ) => void;
+  onReorderHdlProjects: (
+    fromProjectId: string,
+    toProjectId: string,
+    position: 'before' | 'after',
+  ) => void;
 }
 
 let transparentDragCanvas: HTMLCanvasElement | null = null;
@@ -76,10 +89,21 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
   onDeleteModule,
   onDeleteHdlProject,
   onSetHdlTopModule,
+  onReorderCustomModules,
+  onReorderHdlProjects,
 }) => {
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [projViewMode, setProjViewMode] = useState<Record<string, 'tree' | 'list'>>({});
+  const reorderDragRef = useRef<{
+    kind: 'hdl-project' | 'standalone-hdl' | 'schematic';
+    id: string;
+  } | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{
+    kind: 'hdl-project' | 'standalone-hdl' | 'schematic';
+    id: string;
+    position: 'before' | 'after';
+  } | null>(null);
 
   const toggleCat = (cat: string) => {
     setCollapsed((prev) => ({ ...prev, [cat]: !prev[cat] }));
@@ -102,10 +126,13 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
     }).filter((g) => g.items.length > 0);
   }, [q]);
 
-  // HDL Project bundles with hierarchy trees (excluding all external stubs!)
+  // HDL Project bundles with hierarchy trees (excluding all external stubs!), respecting saved order
   const hdlProjectBundles = useMemo(() => {
-    const bundles = Object.values(project.hdlProjects ?? {});
-    return bundles
+    const hdlMap = project.hdlProjects ?? {};
+    const orderedIds = sortIdsByOrder(Object.keys(hdlMap), project.hdlProjectOrder);
+    return orderedIds
+      .map((pid) => hdlMap[pid])
+      .filter((b): b is NonNullable<typeof b> => Boolean(b))
       .map((b) => {
         const modules = b.moduleCircuitIds
           .map((id) => project.circuits[id])
@@ -121,7 +148,7 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
         return { bundle: b, modules, tree };
       })
       .filter((entry) => entry.modules.length > 0);
-  }, [project.hdlProjects, project.circuits, q]);
+  }, [project.hdlProjects, project.hdlProjectOrder, project.circuits, q]);
 
   const bundledCircuitIds = useMemo(() => {
     const set = new Set<string>();
@@ -131,9 +158,9 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
     return set;
   }, [project.hdlProjects]);
 
-  // Standalone custom modules split by HDL vs schematic (NEVER include external stubs!)
+  // Standalone custom modules split by HDL vs schematic (NEVER include external stubs!), respecting saved order
   const standaloneHdlModules = useMemo(() => {
-    return Object.values(project.circuits).filter(
+    const matching = Object.values(project.circuits).filter(
       (c) =>
         !c.isStub &&
         !bundledCircuitIds.has(c.id) &&
@@ -142,17 +169,27 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
           c.name.toLowerCase().includes(q) ||
           (c.hdlFileName?.toLowerCase().includes(q) ?? false)),
     );
-  }, [project.circuits, bundledCircuitIds, q]);
+    const orderedIds = sortIdsByOrder(
+      matching.map((c) => c.id),
+      project.customModuleOrder,
+    );
+    return orderedIds.map((id) => project.circuits[id]).filter(Boolean);
+  }, [project.circuits, project.customModuleOrder, bundledCircuitIds, q]);
 
   const standaloneSchematicModules = useMemo(() => {
-    return Object.values(project.circuits).filter(
+    const matching = Object.values(project.circuits).filter(
       (c) =>
         !c.isStub &&
         !bundledCircuitIds.has(c.id) &&
         !(c.hdlSource || c.hdlFileSource) &&
         (!q || c.name.toLowerCase().includes(q)),
     );
-  }, [project.circuits, bundledCircuitIds, q]);
+    const orderedIds = sortIdsByOrder(
+      matching.map((c) => c.id),
+      project.customModuleOrder,
+    );
+    return orderedIds.map((id) => project.circuits[id]).filter(Boolean);
+  }, [project.circuits, project.customModuleOrder, bundledCircuitIds, q]);
 
   const totalHdlModuleCount = useMemo(
     () =>
@@ -300,18 +337,73 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
     fn();
   };
 
-  const renderModuleRow = (c: CircuitDocument, opts?: { hdlProjectId: string; isTop: boolean }) => {
+  const renderModuleRow = (
+    c: CircuitDocument,
+    opts?: {
+      hdlProjectId?: string;
+      isTop?: boolean;
+      reorder?: {
+        kind: 'standalone-hdl' | 'schematic';
+        index: number;
+        siblings: CircuitDocument[];
+      };
+    },
+  ) => {
     const isActive = c.id === project.activeCircuitId;
     const canPlace = !editLocked && hasActiveCanvas && !isActive;
     const hasHdl = Boolean(c.hdlSource || c.hdlFileSource);
+    const reorder = !q && opts?.reorder && opts.reorder.siblings.length > 1 ? opts.reorder : null;
+    const isDropBefore =
+      reorder &&
+      dropIndicator?.kind === reorder.kind &&
+      dropIndicator.id === c.id &&
+      dropIndicator.position === 'before';
+    const isDropAfter =
+      reorder &&
+      dropIndicator?.kind === reorder.kind &&
+      dropIndicator.id === c.id &&
+      dropIndicator.position === 'after';
 
     return (
       <div
         key={c.id}
-        className={`palette-item module-item ${isActive ? 'module-active' : ''}`}
+        className={`palette-item module-item ${isActive ? 'module-active' : ''} ${
+          isDropBefore ? 'palette-drop-before' : ''
+        } ${isDropAfter ? 'palette-drop-after' : ''}`}
         draggable={canPlace}
         onDragStart={(e) => handleDragStart(e, 'SUBCIRCUIT', c.id)}
         onDragEnd={onDragEndGate}
+        onDragOver={(e) => {
+          if (!reorder || reorderDragRef.current?.kind !== reorder.kind) return;
+          if (reorderDragRef.current.id === c.id) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          const rect = e.currentTarget.getBoundingClientRect();
+          const position = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+          setDropIndicator((prev) =>
+            prev?.kind === reorder.kind && prev.id === c.id && prev.position === position
+              ? prev
+              : { kind: reorder.kind, id: c.id, position },
+          );
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setDropIndicator((prev) => (prev?.id === c.id ? null : prev));
+          }
+        }}
+        onDrop={(e) => {
+          if (!reorder || reorderDragRef.current?.kind !== reorder.kind) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const fromId = reorderDragRef.current.id;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const position = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+          reorderDragRef.current = null;
+          setDropIndicator(null);
+          if (fromId !== c.id) {
+            onReorderCustomModules(fromId, c.id, position);
+          }
+        }}
         onTouchStart={(e) => {
           if (canPlace) handleTouchStartItem(e, 'SUBCIRCUIT', c.id);
         }}
@@ -329,6 +421,29 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
               : `${c.name} をクリック/ドラッグで配置（右ボタンから中身を開く・削除できます）`
         }
       >
+        {reorder && (
+          <span
+            className="palette-reorder-grip"
+            draggable
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onDragStart={(e) => {
+              e.stopPropagation();
+              reorderDragRef.current = { kind: reorder.kind, id: c.id };
+              e.dataTransfer.setData('application/logicflow-palette-reorder', c.id);
+              e.dataTransfer.effectAllowed = 'move';
+            }}
+            onDragEnd={(e) => {
+              e.stopPropagation();
+              reorderDragRef.current = null;
+              setDropIndicator(null);
+            }}
+            title="ドラッグで並び替え"
+            aria-label="ドラッグで並び替え"
+          >
+            <GripVertical size={11} />
+          </span>
+        )}
         <span className={`item-badge ${opts?.isTop ? 'badge-top-mod' : 'badge-mod'}`}>
           {opts?.isTop ? 'TOP' : 'MOD'}
         </span>
@@ -342,10 +457,34 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
           </div>
         </div>
         <div className="palette-item-actions" onClick={(e) => e.stopPropagation()}>
-          {opts && !opts.isTop && (
+          {reorder && (
+            <>
+              <button
+                className="palette-act-btn"
+                disabled={reorder.index === 0}
+                onClick={() =>
+                  onReorderCustomModules(c.id, reorder.siblings[reorder.index - 1].id, 'before')
+                }
+                title="上へ移動"
+              >
+                <ChevronUp size={11} />
+              </button>
+              <button
+                className="palette-act-btn"
+                disabled={reorder.index === reorder.siblings.length - 1}
+                onClick={() =>
+                  onReorderCustomModules(c.id, reorder.siblings[reorder.index + 1].id, 'after')
+                }
+                title="下へ移動"
+              >
+                <ChevronDown size={11} />
+              </button>
+            </>
+          )}
+          {opts?.hdlProjectId && !opts.isTop && (
             <button
               className="palette-act-btn"
-              onClick={() => onSetHdlTopModule(opts.hdlProjectId, c.id)}
+              onClick={() => onSetHdlTopModule(opts.hdlProjectId!, c.id)}
               title="トップモジュールに指定して開く"
             >
               <Star size={11} />
@@ -538,12 +677,92 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
             </button>
             {!collapsed['hdl_modules'] && (
               <div className="palette-hdl-bundles">
-                {hdlProjectBundles.map(({ bundle, modules, tree }) => {
+                {hdlProjectBundles.map(({ bundle, modules, tree }, bIdx) => {
                   const catKey = `hdlproj:${bundle.id}`;
                   const mode = q ? 'list' : (projViewMode[bundle.id] ?? 'tree');
+                  const canReorderProj = !q && hdlProjectBundles.length > 1;
+                  const isProjDropBefore =
+                    canReorderProj &&
+                    dropIndicator?.kind === 'hdl-project' &&
+                    dropIndicator.id === bundle.id &&
+                    dropIndicator.position === 'before';
+                  const isProjDropAfter =
+                    canReorderProj &&
+                    dropIndicator?.kind === 'hdl-project' &&
+                    dropIndicator.id === bundle.id &&
+                    dropIndicator.position === 'after';
                   return (
-                    <div key={bundle.id} className="palette-hdl-sub-group hdl-proj-group">
+                    <div
+                      key={bundle.id}
+                      className={`palette-hdl-sub-group hdl-proj-group ${
+                        isProjDropBefore ? 'palette-drop-before' : ''
+                      } ${isProjDropAfter ? 'palette-drop-after' : ''}`}
+                      onDragOver={(e) => {
+                        if (!canReorderProj || reorderDragRef.current?.kind !== 'hdl-project') {
+                          return;
+                        }
+                        if (reorderDragRef.current.id === bundle.id) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const position =
+                          e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                        setDropIndicator((prev) =>
+                          prev?.kind === 'hdl-project' &&
+                          prev.id === bundle.id &&
+                          prev.position === position
+                            ? prev
+                            : { kind: 'hdl-project', id: bundle.id, position },
+                        );
+                      }}
+                      onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                          setDropIndicator((prev) => (prev?.id === bundle.id ? null : prev));
+                        }
+                      }}
+                      onDrop={(e) => {
+                        if (!canReorderProj || reorderDragRef.current?.kind !== 'hdl-project') {
+                          return;
+                        }
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const fromId = reorderDragRef.current.id;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const position =
+                          e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                        reorderDragRef.current = null;
+                        setDropIndicator(null);
+                        if (fromId !== bundle.id) {
+                          onReorderHdlProjects(fromId, bundle.id, position);
+                        }
+                      }}
+                    >
                       <div className="palette-cat-row">
+                        {canReorderProj && (
+                          <span
+                            className="palette-reorder-grip proj-grip"
+                            draggable
+                            onClick={(e) => e.stopPropagation()}
+                            onDragStart={(e) => {
+                              e.stopPropagation();
+                              reorderDragRef.current = { kind: 'hdl-project', id: bundle.id };
+                              e.dataTransfer.setData(
+                                'application/logicflow-palette-reorder',
+                                bundle.id,
+                              );
+                              e.dataTransfer.effectAllowed = 'move';
+                            }}
+                            onDragEnd={(e) => {
+                              e.stopPropagation();
+                              reorderDragRef.current = null;
+                              setDropIndicator(null);
+                            }}
+                            title="ドラッグでHDLプロジェクトを並び替え"
+                            aria-label="ドラッグでHDLプロジェクトを並び替え"
+                          >
+                            <GripVertical size={11} />
+                          </span>
+                        )}
                         <button className="palette-cat-btn" onClick={() => toggleCat(catKey)}>
                           {collapsed[catKey] ? (
                             <ChevronRight size={13} />
@@ -562,6 +781,38 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
                           </span>
                         </button>
                         <div className="palette-proj-actions">
+                          {canReorderProj && (
+                            <>
+                              <button
+                                className="palette-act-btn"
+                                disabled={bIdx === 0}
+                                onClick={() =>
+                                  onReorderHdlProjects(
+                                    bundle.id,
+                                    hdlProjectBundles[bIdx - 1].bundle.id,
+                                    'before',
+                                  )
+                                }
+                                title="このHDLプロジェクトを上へ移動"
+                              >
+                                <ChevronUp size={11} />
+                              </button>
+                              <button
+                                className="palette-act-btn"
+                                disabled={bIdx === hdlProjectBundles.length - 1}
+                                onClick={() =>
+                                  onReorderHdlProjects(
+                                    bundle.id,
+                                    hdlProjectBundles[bIdx + 1].bundle.id,
+                                    'after',
+                                  )
+                                }
+                                title="このHDLプロジェクトを下へ移動"
+                              >
+                                <ChevronDown size={11} />
+                              </button>
+                            </>
+                          )}
                           <button
                             className={`palette-act-btn ${mode === 'tree' ? 'active-tree-btn' : ''}`}
                             onClick={() =>
@@ -622,7 +873,15 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
                 })}
                 {standaloneHdlModules.length > 0 && (
                   <div className="palette-items">
-                    {standaloneHdlModules.map((c) => renderModuleRow(c))}
+                    {standaloneHdlModules.map((c, idx) =>
+                      renderModuleRow(c, {
+                        reorder: {
+                          kind: 'standalone-hdl',
+                          index: idx,
+                          siblings: standaloneHdlModules,
+                        },
+                      }),
+                    )}
                   </div>
                 )}
               </div>
@@ -640,7 +899,15 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
             </button>
             {!collapsed['modules'] && (
               <div className="palette-items">
-                {standaloneSchematicModules.map((c) => renderModuleRow(c))}
+                {standaloneSchematicModules.map((c, idx) =>
+                  renderModuleRow(c, {
+                    reorder: {
+                      kind: 'schematic',
+                      index: idx,
+                      siblings: standaloneSchematicModules,
+                    },
+                  }),
+                )}
               </div>
             )}
           </div>

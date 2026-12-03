@@ -6,6 +6,7 @@ import {
   Database,
   ExternalLink,
   FileCode2,
+  Minus,
   PanelRight,
   Plus,
   RefreshCw,
@@ -18,6 +19,10 @@ import {
 import {
   GATE_CATALOG,
   getCompatibleReplacementTypes,
+  getSplitterSlices,
+  MAX_SPLITTER_BRANCHES,
+  MAX_SPLITTER_TOTAL_BITS,
+  normalizeSplitWidths,
   resolveCircuitSymbolPins,
 } from '../core/catalog';
 import { formatWatchValue, sampleWatchedSignals, WatchRadix, WatchTarget } from '../core/debug';
@@ -43,6 +48,271 @@ import {
   SubcircuitDisplayMode,
   Wire,
 } from '../core/types';
+
+const SLICE_PALETTE = ['#38bdf8', '#a78bfa', '#34d399', '#fbbf24', '#fb7185', '#60a5fa'];
+
+const SplitterBitEditor: React.FC<{
+  gateId: string;
+  widths: number[];
+  splitMode: 'split' | 'merge';
+  onChange: (nextWidths: number[]) => void;
+}> = ({ gateId, widths, splitMode, onChange }) => {
+  const slices = getSplitterSlices(widths);
+  const totalBits = slices.reduce((sum, s) => sum + s.width, 0);
+  const remainingBits = MAX_SPLITTER_TOTAL_BITS - totalBits;
+  const [drafts, setDrafts] = useState<Record<number, string>>({});
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    setDrafts({});
+    setHoveredIdx(null);
+  }, [gateId]);
+
+  const commit = (next: number[]) => {
+    setDrafts({});
+    onChange(normalizeSplitWidths(next));
+  };
+
+  const setBranchWidth = (idx: number, rawVal: number) => {
+    const otherTotal = totalBits - slices[idx].width;
+    const maxW = Math.max(1, MAX_SPLITTER_TOTAL_BITS - otherTotal);
+    const clamped = Math.max(1, Math.min(maxW, Math.round(rawVal) || 1));
+    const next = slices.map((s, i) => (i === idx ? clamped : s.width));
+    onChange(normalizeSplitWidths(next));
+  };
+
+  const moveBranch = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= slices.length) return;
+    const next = slices.map((s) => s.width);
+    const tmp = next[idx];
+    next[idx] = next[target];
+    next[target] = tmp;
+    commit(next);
+  };
+
+  const removeBranch = (idx: number) => {
+    if (slices.length <= 1) return;
+    commit(slices.filter((_, i) => i !== idx).map((s) => s.width));
+  };
+
+  const addBranch = () => {
+    if (slices.length >= MAX_SPLITTER_BRANCHES || remainingBits <= 0) return;
+    const suggested = Math.min(slices[slices.length - 1]?.width ?? 1, remainingBits);
+    commit([...slices.map((s) => s.width), Math.max(1, suggested)]);
+  };
+
+  const applyEqualTwo = () => {
+    if (totalBits < 2) return;
+    const hi = Math.floor(totalBits / 2);
+    const lo = totalBits - hi;
+    commit([lo, hi]);
+  };
+
+  const applyAllOneBit = () => {
+    if (totalBits < 2 || totalBits > MAX_SPLITTER_BRANCHES) return;
+    commit(Array.from({ length: totalBits }, () => 1));
+  };
+
+  return (
+    <div className="field-stack splitter-editor">
+      <div className="splitter-header-row">
+        <label>ビット割当 ({splitMode === 'split' ? '分割先' : '結合元'})</label>
+        <span className="splitter-total-badge" title={`合計バス幅: BUS[${totalBits - 1}:0]`}>
+          合計 {totalBits} bit
+        </span>
+      </div>
+
+      {/* Visual Bit Composition Bar (MSB left -> LSB right) */}
+      <div className="splitter-preview-wrap">
+        <div className="splitter-preview-axis">
+          <span>MSB [{totalBits - 1}]</span>
+          <span>LSB [0]</span>
+        </div>
+        <div className="splitter-preview-bar">
+          {[...slices].reverse().map((s) => {
+            const color = SLICE_PALETTE[s.index % SLICE_PALETTE.length];
+            const isHovered = hoveredIdx === s.index;
+            return (
+              <div
+                key={s.index}
+                className={`splitter-preview-seg ${isHovered ? 'hovered' : ''}`}
+                style={{
+                  flexGrow: s.width,
+                  borderColor: color,
+                  background: isHovered ? `${color}44` : `${color}22`,
+                }}
+                onMouseEnter={() => setHoveredIdx(s.index)}
+                onMouseLeave={() => setHoveredIdx(null)}
+                title={`#${s.index}: ${s.label} (${s.width}bit)`}
+              >
+                <span className="splitter-preview-label" style={{ color }}>
+                  {s.label}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Quick Presets */}
+      <div className="splitter-presets">
+        <button className="splitter-preset-btn" onClick={() => commit([1, 1, 1, 1])}>
+          1×4
+        </button>
+        <button className="splitter-preset-btn" onClick={() => commit([4, 4])}>
+          4+4
+        </button>
+        <button className="splitter-preset-btn" onClick={() => commit([8, 8])}>
+          8+8
+        </button>
+        <button
+          className="splitter-preset-btn"
+          disabled={totalBits < 2}
+          onClick={applyEqualTwo}
+          title="現在の合計幅を均等に2分割"
+        >
+          2分割
+        </button>
+        <button
+          className="splitter-preset-btn"
+          disabled={totalBits < 2 || totalBits > MAX_SPLITTER_BRANCHES}
+          onClick={applyAllOneBit}
+          title="現在の合計幅をすべて1bitずつに分解（最大16本）"
+        >
+          全1bit
+        </button>
+      </div>
+
+      {/* Per-Branch Width Editor Rows (LSB -> MSB) */}
+      <div className="splitter-rows">
+        {slices.map((s, idx) => {
+          const color = SLICE_PALETTE[idx % SLICE_PALETTE.length];
+          const maxForRow = Math.max(1, MAX_SPLITTER_TOTAL_BITS - (totalBits - s.width));
+          const draft = drafts[idx];
+          const displayVal = draft !== undefined ? draft : String(s.width);
+          return (
+            <div
+              key={idx}
+              className={`splitter-row ${hoveredIdx === idx ? 'hovered' : ''}`}
+              onMouseEnter={() => setHoveredIdx(idx)}
+              onMouseLeave={() => setHoveredIdx(null)}
+            >
+              <span className="splitter-dot" style={{ background: color }} />
+              <span className="splitter-range" title={`端子 #${idx} (${s.width} bit)`}>
+                {s.label}
+              </span>
+              <div className="splitter-stepper">
+                <button
+                  className="splitter-step-btn"
+                  disabled={s.width <= 1}
+                  onClick={() => {
+                    setDrafts((prev) => {
+                      const next = { ...prev };
+                      delete next[idx];
+                      return next;
+                    });
+                    setBranchWidth(idx, s.width - 1);
+                  }}
+                  title="ビット幅を 1 減らす"
+                  aria-label="ビット幅を1減らす"
+                >
+                  <Minus size={11} />
+                </button>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  className="splitter-width-input"
+                  value={displayVal}
+                  aria-label={`端子 ${s.label} のビット幅`}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/[^\d]/g, '');
+                    setDrafts((prev) => ({ ...prev, [idx]: cleaned }));
+                    if (cleaned !== '') {
+                      const parsed = parseInt(cleaned, 10);
+                      if (Number.isFinite(parsed) && parsed >= 1) {
+                        setBranchWidth(idx, parsed);
+                      }
+                    }
+                  }}
+                  onBlur={() => {
+                    setDrafts((prev) => {
+                      const next = { ...prev };
+                      delete next[idx];
+                      return next;
+                    });
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      (e.target as HTMLInputElement).blur();
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setBranchWidth(idx, s.width + 1);
+                    } else if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setBranchWidth(idx, s.width - 1);
+                    }
+                  }}
+                />
+                <button
+                  className="splitter-step-btn"
+                  disabled={s.width >= maxForRow}
+                  onClick={() => {
+                    setDrafts((prev) => {
+                      const next = { ...prev };
+                      delete next[idx];
+                      return next;
+                    });
+                    setBranchWidth(idx, s.width + 1);
+                  }}
+                  title="ビット幅を 1 増やす"
+                  aria-label="ビット幅を1増やす"
+                >
+                  <Plus size={11} />
+                </button>
+                <span className="splitter-unit">b</span>
+              </div>
+              <div className="splitter-row-actions">
+                <button
+                  className="icon-btn splitter-mini-btn"
+                  disabled={idx === 0}
+                  onClick={() => moveBranch(idx, -1)}
+                  title="LSB側（上）へ移動"
+                >
+                  <ChevronUp size={12} />
+                </button>
+                <button
+                  className="icon-btn splitter-mini-btn"
+                  disabled={idx === slices.length - 1}
+                  onClick={() => moveBranch(idx, 1)}
+                  title="MSB側（下）へ移動"
+                >
+                  <ChevronDown size={12} />
+                </button>
+                <button
+                  className="icon-btn splitter-mini-btn danger"
+                  disabled={slices.length <= 1}
+                  onClick={() => removeBranch(idx)}
+                  title="この端子を削除"
+                >
+                  <Trash2 size={11} />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <button
+        className="prop-btn"
+        disabled={slices.length >= MAX_SPLITTER_BRANCHES || remainingBits <= 0}
+        onClick={addBranch}
+      >
+        <Plus size={12} /> 端子を追加 ({slices.length}/{MAX_SPLITTER_BRANCHES})
+      </button>
+    </div>
+  );
+};
 
 interface InspectorPanelProps {
   project: ProjectDocument;
@@ -862,21 +1132,20 @@ const GateInspector: React.FC<{
                 <option value="merge">結合 (複数 → 1本)</option>
               </select>
             </div>
-            <div className="field-row">
-              <label>ビット割当 (カンマ区切り)</label>
-              <input
-                value={(p.splitWidths ?? [1, 1, 1, 1]).join(',')}
-                onChange={(e) => {
-                  const arr = e.target.value
-                    .split(',')
-                    .map((s) => Math.max(1, Math.min(16, parseInt(s.trim(), 10) || 1)))
-                    .slice(0, 8);
-                  if (arr.length > 0)
-                    onUpdate({}, { splitWidths: arr, bitWidth: arr.reduce((a, b) => a + b, 0) });
-                }}
-                placeholder="例: 1,1,1,1 または 4,4"
-              />
-            </div>
+            <SplitterBitEditor
+              gateId={gate.id}
+              widths={p.splitWidths ?? [1, 1, 1, 1]}
+              splitMode={p.splitMode ?? 'split'}
+              onChange={(nextWidths) =>
+                onUpdate(
+                  {},
+                  {
+                    splitWidths: nextWidths,
+                    bitWidth: nextWidths.reduce((a, b) => a + b, 0),
+                  },
+                )
+              }
+            />
           </>
         )}
 

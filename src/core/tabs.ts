@@ -92,3 +92,51 @@ export function reorderOpenTabIds(
   next.splice(insertAt, 0, fromCircuitId);
   return next;
 }
+
+/**
+ * Sort a list of IDs according to an optional saved order array, appending any IDs not yet
+ * present in `savedOrder` while preserving their original relative order.
+ */
+export function sortIdsByOrder(ids: string[], savedOrder?: string[]): string[] {
+  if (!Array.isArray(savedOrder) || savedOrder.length === 0) return ids.slice();
+  const present = new Set(ids);
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  for (const id of savedOrder) {
+    if (present.has(id) && !seen.has(id)) {
+      ordered.push(id);
+      seen.add(id);
+    }
+  }
+  for (const id of ids) {
+    if (!seen.has(id)) {
+      ordered.push(id);
+      seen.add(id);
+    }
+  }
+  return ordered;
+}
+
+/**
+ * Reorder an arbitrary ID list by moving `fromId` before or after `toId`.
+ */
+export function reorderIdList(
+  allIds: string[],
+  savedOrder: string[] | undefined,
+  fromId: string,
+  toId: string,
+  position: 'before' | 'after' = 'before',
+): string[] {
+  const list = sortIdsByOrder(allIds, savedOrder);
+  if (fromId === toId) return list;
+  const fromIdx = list.indexOf(fromId);
+  if (fromIdx === -1 || !list.includes(toId)) return list;
+
+  const next = list.slice();
+  next.splice(fromIdx, 1);
+  const targetIdx = next.indexOf(toId);
+  if (targetIdx === -1) return list;
+  const insertAt = position === 'after' ? targetIdx + 1 : targetIdx;
+  next.splice(insertAt, 0, fromId);
+  return next;
+}

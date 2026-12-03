@@ -268,6 +268,10 @@ export interface ProjectDocument {
   activeCircuitId: string;
   /** Circuit IDs currently open as tabs in the top bar (submodules/stubs stay hidden until user opens them) */
   openTabIds?: string[];
+  /** Optional user-defined display order of custom modules in the component palette */
+  customModuleOrder?: string[];
+  /** Optional user-defined display order of HDL project bundles in the component palette */
+  hdlProjectOrder?: string[];
   /** Unified HDL source project bundles (multi-file / multi-module imports with designated top module) */
   hdlProjects?: Record<string, HdlProjectBundle>;
   circuits: Record<string, CircuitDocument>;

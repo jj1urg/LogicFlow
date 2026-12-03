@@ -6,6 +6,22 @@
 
 ---
 
+## 2026-12-03 — v0.26-r0.0 スプリッタ／マージャーのビジュアルビット割当UI刷新・カスタムモジュール／HDLプロジェクト並び替え・デスクトップ左右サイドバー幅リサイズ対応
+
+### 実施内容
+
+- **スプリッタ / マージャー (`SPLITTER`) のビット割当 UI をビジュアル行リストエディタへ刷新** (`src/core/catalog.ts`, `src/components/InspectorPanel.tsx`, `src/styles.css`):
+  - 従来のカンマ区切りテキスト入力（1文字消すたびに強制補正され編集しづらかった問題）を廃止し、**ビット構成プレビューバー（MSB→LSB 色分け・ホバー連動）＋端子ごとの行リストエディタ**（`[3:0]` スライス範囲バッジ、`−` / 直接数値入力 / `+` ステッパー、`↑`/`↓` 順序入替、削除、`＋ 端子を追加`、合計ビット幅バッジ、ワンクリックプリセット `1×4` / `4+4` / `8+8` / `2分割` / `全1bit`）へ刷新しました。
+  - `normalizeSplitWidths` / `getSplitterSlices` を `src/core/catalog.ts` に純粋関数として追加し、最大 16 本・合計最大 64 bit の制約を一貫管理しています。
+- **左パーツパレットでのカスタムモジュール & HDL プロジェクトの順序並び替えに対応** (`src/core/types.ts`, `src/core/tabs.ts`, `src/store/useProjectStore.ts`, `src/components/ComponentPalette.tsx`, `src/styles.css`):
+  - `ProjectDocument` に `customModuleOrder` / `hdlProjectOrder` を追加し、プロジェクト保存・読み込み（`localStorage` / `.lcirc.json`）で表示順を永続化できるようにしました。
+  - キャンバスへの配置ドラッグと競合しない **専用の並び替えグリップ（ドラッグ＆ドロップ）** と **↑ / ↓ 移動ボタン** の双方を、カスタムモジュール・単体 HDL モジュール・カスタム HDL プロジェクトに実装しました。
+- **デスクトップ UI での左パーツパレット・右インスペクタの横幅リサイズに対応** (`src/App.tsx`, `src/styles.css`):
+  - デスクトップ表示時（`!isTouchUi`）に、現在の標準幅（左 `248px` / 右 `272px`）を最小幅として、境界のドラッグハンドルから右側・左側へ自由に広げられるようにしました（ダブルクリックで最小幅へリセット、幅は `localStorage` へ保存、ウィンドウ縮小時は自動クランプ）。
+  - タッチ／スマートフォン UI（`.app-shell.touch-ui`）では従来通り固定ドロワー幅を維持し、横幅リサイズハンドルは非表示としています。
+- **ユニットテスト・ドキュメント更新** (`tests/catalog_routing_hittest.test.ts`, `docs/features.md`):
+  - `normalizeSplitWidths`, `getSplitterSlices`, `sortIdsByOrder`, `reorderIdList` のユニットテストを追加し、機能仕様書を更新しました。
+
 ## 2026-12-03 — v0.25-r5.0 多入力 `AND` / `NAND` ゲートの本体描画が出力方向へ膨張する不具合を修正
 
 ### 実施内容

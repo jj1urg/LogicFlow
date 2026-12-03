@@ -23,6 +23,7 @@ import {
 import {
   closeCircuitTabState,
   pickNextActiveTab,
+  reorderIdList,
   reorderOpenTabIds,
   resolveOpenTabIds,
 } from '../core/tabs';
@@ -525,6 +526,52 @@ export function useProjectStore() {
           return prev;
         }
         return { ...prev, openTabIds: nextTabs };
+      });
+    },
+    [],
+  );
+
+  /** Reorder custom modules in the component palette */
+  const reorderCustomModules = useCallback(
+    (fromCircuitId: string, toCircuitId: string, position: 'before' | 'after' = 'before') => {
+      setProject((prev) => {
+        const allIds = Object.values(prev.circuits)
+          .filter((c) => !c.isStub)
+          .map((c) => c.id);
+        const cur = prev.customModuleOrder ?? allIds;
+        const next = reorderIdList(
+          allIds,
+          prev.customModuleOrder,
+          fromCircuitId,
+          toCircuitId,
+          position,
+        );
+        if (cur.length === next.length && cur.every((id, idx) => id === next[idx])) {
+          return prev;
+        }
+        return { ...prev, customModuleOrder: next };
+      });
+    },
+    [],
+  );
+
+  /** Reorder HDL project bundles in the component palette */
+  const reorderHdlProjects = useCallback(
+    (fromProjectId: string, toProjectId: string, position: 'before' | 'after' = 'before') => {
+      setProject((prev) => {
+        const allIds = Object.keys(prev.hdlProjects ?? {});
+        const cur = prev.hdlProjectOrder ?? allIds;
+        const next = reorderIdList(
+          allIds,
+          prev.hdlProjectOrder,
+          fromProjectId,
+          toProjectId,
+          position,
+        );
+        if (cur.length === next.length && cur.every((id, idx) => id === next[idx])) {
+          return prev;
+        }
+        return { ...prev, hdlProjectOrder: next };
       });
     },
     [],
@@ -1318,6 +1365,12 @@ export function useProjectStore() {
               }
             }
           }
+          if (d.customModuleOrder) {
+            d.customModuleOrder = d.customModuleOrder.filter((id) => id !== circuitId);
+          }
+          if (d.hdlProjectOrder && d.hdlProjects) {
+            d.hdlProjectOrder = d.hdlProjectOrder.filter((id) => Boolean(d.hdlProjects?.[id]));
+          }
           if (d.activeCircuitId === circuitId) {
             const remaining = resolveOpenTabIds(d);
             d.activeCircuitId = pickPreviousTab(circuitId, remaining, d.circuits);
@@ -1368,6 +1421,12 @@ export function useProjectStore() {
             }
           }
           if (d.hdlProjects) delete d.hdlProjects[hdlProjectId];
+          if (d.hdlProjectOrder) {
+            d.hdlProjectOrder = d.hdlProjectOrder.filter((id) => id !== hdlProjectId);
+          }
+          if (d.customModuleOrder) {
+            d.customModuleOrder = d.customModuleOrder.filter((id) => !removeIds.has(id));
+          }
           // Guarantee at least one circuit remains
           if (remainingNonStubs.length === 0) {
             const blankId = uid('circ');
@@ -1555,6 +1614,8 @@ export function useProjectStore() {
     renameCircuit,
     closeCircuitTab,
     reorderCircuitTabs,
+    reorderCustomModules,
+    reorderHdlProjects,
     updateSymbolConfig,
     resetSymbolConfig,
     addGate,

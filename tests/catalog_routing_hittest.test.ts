@@ -27,8 +27,11 @@ import {
   getPinWorldPos,
   getPinWorldSide,
   getSevenSegConfig,
+  getSplitterSlices,
+  normalizeSplitWidths,
   rotateLocalPoint,
 } from '../src/core/catalog';
+import { reorderIdList, sortIdsByOrder } from '../src/core/tabs';
 import { BIT_X, fromInt, toUnsignedInt } from '../src/core/logic4';
 import { createSampleProject } from '../src/core/samples';
 import { createEmptySequentialState, simulateCircuit } from '../src/core/simulator';
@@ -1247,5 +1250,46 @@ describe('Canvas Hit-Testing & Viewport Coordinate Transforms', () => {
         }
       }
     }
+  });
+
+  it('normalizes splitter bit allocations and computes MSB:LSB slice metadata', () => {
+    expect(normalizeSplitWidths([])).toEqual([1]);
+    expect(normalizeSplitWidths([0, -3, 2.9, NaN])).toEqual([1, 1, 3, 1]);
+    // Caps total width at 64 bits and branch count at 16
+    expect(normalizeSplitWidths([32, 32, 16])).toEqual([32, 32]);
+    expect(normalizeSplitWidths(Array.from({ length: 20 }, () => 1))).toHaveLength(16);
+
+    const slices = getSplitterSlices([1, 3, 4]);
+    expect(slices).toEqual([
+      { index: 0, width: 1, lsb: 0, msb: 0, label: '[0]' },
+      { index: 1, width: 3, lsb: 1, msb: 3, label: '[3:1]' },
+      { index: 2, width: 4, lsb: 4, msb: 7, label: '[7:4]' },
+    ]);
+  });
+
+  it('sorts and reorders custom module / HDL project IDs deterministically', () => {
+    // Preserves saved order, drops removed IDs, appends newly discovered IDs
+    expect(sortIdsByOrder(['a', 'b', 'c', 'd'], ['c', 'ghost', 'a'])).toEqual(['c', 'a', 'b', 'd']);
+    expect(sortIdsByOrder(['a', 'b'], undefined)).toEqual(['a', 'b']);
+
+    // Reorder before / after
+    expect(reorderIdList(['a', 'b', 'c', 'd'], undefined, 'd', 'b', 'before')).toEqual([
+      'a',
+      'd',
+      'b',
+      'c',
+    ]);
+    expect(reorderIdList(['a', 'b', 'c', 'd'], undefined, 'a', 'c', 'after')).toEqual([
+      'b',
+      'c',
+      'a',
+      'd',
+    ]);
+    // No-op when dragging onto self or missing ID
+    expect(reorderIdList(['a', 'b', 'c'], ['c', 'a', 'b'], 'a', 'a', 'before')).toEqual([
+      'c',
+      'a',
+      'b',
+    ]);
   });
 });
