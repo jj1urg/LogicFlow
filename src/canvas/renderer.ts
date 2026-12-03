@@ -1123,6 +1123,24 @@ function isBoxLikeGate(t: GateInstance['type']): boolean {
   );
 }
 
+/**
+ * Compute bounded D-shape geometry for AND / NAND gates so increasing `inputCount`
+ * stretches the gate ONLY along the input-pin axis (`±hh`) without ever expanding
+ * past the fixed output-pin edge (`hw`).
+ */
+export function computeAndShapeGeometry(hw: number, hh: number, inverted: boolean) {
+  const leftX = -hw + 2;
+  const bubbleR = 4.5;
+  const bodyRightX = inverted ? hw - bubbleR * 2 - 1 : hw - 2;
+  const ry = Math.max(4, hh - 2);
+  const bodySpanX = Math.max(12, bodyRightX - leftX);
+  // Keep horizontal nose radius bounded by fixed gate width (circular at 2 inputs, elliptical for 3..8 inputs)
+  const rx = Math.min(ry, Math.max(12, bodySpanX * 0.48));
+  const arcCenterX = bodyRightX - rx;
+  const bubbleX = bodyRightX + bubbleR;
+  return { leftX, bodyRightX, arcCenterX, rx, ry, bubbleX, bubbleR };
+}
+
 function drawAndShape(
   ctx: CanvasRenderingContext2D,
   hw: number,
@@ -1131,12 +1149,16 @@ function drawAndShape(
   selected: boolean,
   rotation: number,
 ) {
-  const rightX = inverted ? hw - 8 : hw - 2;
+  const { leftX, bodyRightX, arcCenterX, rx, ry, bubbleX, bubbleR } = computeAndShapeGeometry(
+    hw,
+    hh,
+    inverted,
+  );
   ctx.beginPath();
-  ctx.moveTo(-hw + 2, -hh + 2);
-  ctx.lineTo(0, -hh + 2);
-  ctx.arc(0, 0, hh - 2, -Math.PI / 2, Math.PI / 2, false);
-  ctx.lineTo(-hw + 2, hh - 2);
+  ctx.moveTo(leftX, -ry);
+  ctx.lineTo(arcCenterX, -ry);
+  ctx.ellipse(arcCenterX, 0, rx, ry, 0, -Math.PI / 2, Math.PI / 2, false);
+  ctx.lineTo(leftX, ry);
   ctx.closePath();
   ctx.fillStyle = '#1e293b';
   ctx.fill();
@@ -1146,12 +1168,13 @@ function drawAndShape(
 
   if (inverted) {
     ctx.beginPath();
-    ctx.arc(rightX + 3, 0, 4.5, 0, Math.PI * 2);
+    ctx.arc(bubbleX, 0, bubbleR, 0, Math.PI * 2);
     ctx.fillStyle = '#1e293b';
     ctx.fill();
     ctx.stroke();
   }
-  withUprightText(ctx, -6, 0, rotation, () => {
+  const labelX = (leftX + bodyRightX) / 2 - 3;
+  withUprightText(ctx, labelX, 0, rotation, () => {
     ctx.fillStyle = '#94a3b8';
     ctx.font = '700 10px ui-monospace, monospace';
     ctx.textAlign = 'center';

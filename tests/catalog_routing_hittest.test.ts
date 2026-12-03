@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getTextCounterRotationDeg } from '../src/canvas/renderer';
+import { computeAndShapeGeometry, getTextCounterRotationDeg } from '../src/canvas/renderer';
 import {
   computeTouchPanVelocity,
   computeWheelPanVelocity,
@@ -1216,5 +1216,36 @@ describe('Canvas Hit-Testing & Viewport Coordinate Transforms', () => {
         196,
       ),
     ).toEqual({ x: 0, y: 0 });
+  });
+
+  it('keeps multi-input AND/NAND gate body bounded to fixed output-pin X across 2..8 inputs', () => {
+    for (const type of ['AND', 'NAND'] as const) {
+      const inverted = type === 'NAND';
+      const baseWidth = GATE_CATALOG[type].defaultWidth;
+      for (let n = 2; n <= 8; n++) {
+        const g: GateInstance = {
+          id: `${type}_${n}`,
+          type,
+          x: 0,
+          y: 0,
+          rotation: 0,
+          label: type,
+          props: { bitWidth: 1, inputCount: n },
+        };
+        const size = getGateSize(g);
+        expect(size.width).toBe(baseWidth);
+        const hw = size.width / 2;
+        const hh = size.height / 2;
+        const geom = computeAndShapeGeometry(hw, hh, inverted);
+        // Rightmost point of D-shape nose must always land cleanly at bodyRightX (never overflowing past hw!)
+        expect(geom.arcCenterX + geom.rx).toBeCloseTo(geom.bodyRightX, 5);
+        expect(geom.arcCenterX).toBeGreaterThan(geom.leftX);
+        if (inverted) {
+          expect(geom.bubbleX + geom.bubbleR).toBeLessThanOrEqual(hw);
+        } else {
+          expect(geom.bodyRightX).toBeLessThanOrEqual(hw);
+        }
+      }
+    }
   });
 });
