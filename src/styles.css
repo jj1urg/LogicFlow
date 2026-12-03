@@ -672,6 +672,9 @@ body,
 .item-desc {
   font-size: 10px;
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* --- Canvas Area --- */
@@ -2843,6 +2846,25 @@ body,
   background: rgba(239, 68, 68, 0.18);
   border-color: rgba(239, 68, 68, 0.55);
   color: #fca5a5;
+}
+
+.palette-item.module-item {
+  gap: 5px;
+  padding: 5px 6px;
+}
+
+.palette-item.module-item .item-badge {
+  min-width: 32px;
+  padding: 2px 4px;
+}
+
+.palette-item.module-item .palette-item-actions {
+  gap: 1px;
+}
+
+.palette-item.module-item .palette-act-btn {
+  width: 18px;
+  height: 18px;
 }
 
 .palette-item.module-active {

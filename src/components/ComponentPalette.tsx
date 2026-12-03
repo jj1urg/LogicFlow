@@ -352,6 +352,7 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
     const isActive = c.id === project.activeCircuitId;
     const canPlace = !editLocked && hasActiveCanvas && !isActive;
     const hasHdl = Boolean(c.hdlSource || c.hdlFileSource);
+    const subDesc = isActive ? '現在表示中' : c.hdlFileName || null;
     const reorder = !q && opts?.reorder && opts.reorder.siblings.length > 1 ? opts.reorder : null;
     const isDropBefore =
       reorder &&
@@ -452,9 +453,11 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
             {c.name}
             {c.hdlDiverged && <span className="palette-div-dot" title="回路側で編集済み" />}
           </div>
-          <div className="item-desc">
-            {isActive ? '現在表示中' : c.hdlFileName ? c.hdlFileName : 'サブ回路モジュール'}
-          </div>
+          {subDesc && (
+            <div className="item-desc" title={subDesc}>
+              {subDesc}
+            </div>
+          )}
         </div>
         <div className="palette-item-actions" onClick={(e) => e.stopPropagation()}>
           {reorder && (
