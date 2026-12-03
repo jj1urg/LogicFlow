@@ -140,3 +140,36 @@ export function reorderIdList(
   next.splice(insertAt, 0, fromId);
   return next;
 }
+
+/**
+ * Given a visible ordered list of sibling IDs, the currently dragged `fromId`,
+ * and a candidate insertion boundary `slotIndex` (0 .. siblingIds.length),
+ * returns the normalized effective slot index, or `null` if dropping at that
+ * boundary would leave the list unchanged (adjacent to `fromId`).
+ */
+export function normalizeReorderSlot(
+  siblingIds: string[],
+  fromId: string,
+  slotIndex: number,
+): number | null {
+  const fromIdx = siblingIds.indexOf(fromId);
+  if (fromIdx === -1) return null;
+  const clamped = Math.max(0, Math.min(siblingIds.length, slotIndex));
+  if (clamped === fromIdx || clamped === fromIdx + 1) return null;
+  return clamped;
+}
+
+/**
+ * Converts a normalized insertion slot index (0 .. siblingIds.length) into
+ * the `(targetId, position)` pair expected by `reorderIdList`.
+ */
+export function reorderSlotToTarget(
+  siblingIds: string[],
+  slotIndex: number,
+): { targetId: string; position: 'before' | 'after' } | null {
+  if (siblingIds.length === 0) return null;
+  if (slotIndex < siblingIds.length) {
+    return { targetId: siblingIds[Math.max(0, slotIndex)], position: 'before' };
+  }
+  return { targetId: siblingIds[siblingIds.length - 1], position: 'after' };
+}

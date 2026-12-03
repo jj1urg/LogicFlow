@@ -31,7 +31,12 @@ import {
   normalizeSplitWidths,
   rotateLocalPoint,
 } from '../src/core/catalog';
-import { reorderIdList, sortIdsByOrder } from '../src/core/tabs';
+import {
+  normalizeReorderSlot,
+  reorderIdList,
+  reorderSlotToTarget,
+  sortIdsByOrder,
+} from '../src/core/tabs';
 import { BIT_X, fromInt, toUnsignedInt } from '../src/core/logic4';
 import { createSampleProject } from '../src/core/samples';
 import { createEmptySequentialState, simulateCircuit } from '../src/core/simulator';
@@ -1291,5 +1296,16 @@ describe('Canvas Hit-Testing & Viewport Coordinate Transforms', () => {
       'a',
       'b',
     ]);
+
+    // Unified insertion slot normalization suppresses no-op boundaries adjacent to dragged item
+    const ids = ['a', 'b', 'c', 'd'];
+    expect(normalizeReorderSlot(ids, 'b', 1)).toBeNull(); // directly above b -> no-op
+    expect(normalizeReorderSlot(ids, 'b', 2)).toBeNull(); // directly below b -> no-op
+    expect(normalizeReorderSlot(ids, 'b', 0)).toBe(0);
+    expect(normalizeReorderSlot(ids, 'b', 3)).toBe(3);
+    expect(normalizeReorderSlot(ids, 'b', 4)).toBe(4);
+    expect(reorderSlotToTarget(ids, 0)).toEqual({ targetId: 'a', position: 'before' });
+    expect(reorderSlotToTarget(ids, 3)).toEqual({ targetId: 'd', position: 'before' });
+    expect(reorderSlotToTarget(ids, 4)).toEqual({ targetId: 'd', position: 'after' });
   });
 });

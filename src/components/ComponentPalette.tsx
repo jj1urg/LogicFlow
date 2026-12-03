@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { CATEGORY_LABELS, GATE_CATALOG } from '../core/catalog';
 import { buildHdlModuleTree, HdlModuleTreeNode } from '../core/hdl';
-import { sortIdsByOrder } from '../core/tabs';
+import { normalizeReorderSlot, reorderSlotToTarget, sortIdsByOrder } from '../core/tabs';
 import { CircuitDocument, GateCategory, GateType, ProjectDocument } from '../core/types';
 
 export interface DragGatePayload {
@@ -101,9 +101,36 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
   } | null>(null);
   const [dropIndicator, setDropIndicator] = useState<{
     kind: 'hdl-project' | 'standalone-hdl' | 'schematic';
-    id: string;
-    position: 'before' | 'after';
+    slotIndex: number;
   } | null>(null);
+
+  const makeReorderContainerHandlers = (
+    kind: 'hdl-project' | 'standalone-hdl' | 'schematic',
+    siblingIds: string[],
+    onReorder: (fromId: string, toId: string, position: 'before' | 'after') => void,
+  ) => ({
+    onDragOver: (e: React.DragEvent) => {
+      if (reorderDragRef.current?.kind !== kind || dropIndicator?.kind !== kind) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+    },
+    onDragLeave: (e: React.DragEvent) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+        setDropIndicator((prev) => (prev?.kind === kind ? null : prev));
+      }
+    },
+    onDrop: (e: React.DragEvent) => {
+      if (reorderDragRef.current?.kind !== kind || dropIndicator?.kind !== kind) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const fromId = reorderDragRef.current.id;
+      const slotIndex = dropIndicator.slotIndex;
+      reorderDragRef.current = null;
+      setDropIndicator(null);
+      const target = reorderSlotToTarget(siblingIds, slotIndex);
+      if (target) onReorder(fromId, target.targetId, target.position);
+    },
+  });
 
   const toggleCat = (cat: string) => {
     setCollapsed((prev) => ({ ...prev, [cat]: !prev[cat] }));
@@ -355,15 +382,12 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
     const subDesc = isActive ? '現在表示中' : c.hdlFileName || null;
     const reorder = !q && opts?.reorder && opts.reorder.siblings.length > 1 ? opts.reorder : null;
     const isDropBefore =
-      reorder &&
-      dropIndicator?.kind === reorder.kind &&
-      dropIndicator.id === c.id &&
-      dropIndicator.position === 'before';
+      reorder && dropIndicator?.kind === reorder.kind && dropIndicator.slotIndex === reorder.index;
     const isDropAfter =
       reorder &&
       dropIndicator?.kind === reorder.kind &&
-      dropIndicator.id === c.id &&
-      dropIndicator.position === 'after';
+      reorder.index === reorder.siblings.length - 1 &&
+      dropIndicator.slotIndex === reorder.siblings.length;
 
     return (
       <div
@@ -376,21 +400,27 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
         onDragEnd={onDragEndGate}
         onDragOver={(e) => {
           if (!reorder || reorderDragRef.current?.kind !== reorder.kind) return;
-          if (reorderDragRef.current.id === c.id) return;
-          e.preventDefault();
-          e.dataTransfer.dropEffect = 'move';
           const rect = e.currentTarget.getBoundingClientRect();
-          const position = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-          setDropIndicator((prev) =>
-            prev?.kind === reorder.kind && prev.id === c.id && prev.position === position
-              ? prev
-              : { kind: reorder.kind, id: c.id, position },
+          const rawSlot =
+            e.clientY < rect.top + rect.height / 2 ? reorder.index : reorder.index + 1;
+          const siblingIds = reorder.siblings.map((s) => s.id);
+          const effectiveSlot = normalizeReorderSlot(
+            siblingIds,
+            reorderDragRef.current.id,
+            rawSlot,
           );
-        }}
-        onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-            setDropIndicator((prev) => (prev?.id === c.id ? null : prev));
+          if (effectiveSlot === null) {
+            setDropIndicator((prev) => (prev?.kind === reorder.kind ? null : prev));
+            return;
           }
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'move';
+          setDropIndicator((prev) =>
+            prev?.kind === reorder.kind && prev.slotIndex === effectiveSlot
+              ? prev
+              : { kind: reorder.kind, slotIndex: effectiveSlot },
+          );
         }}
         onDrop={(e) => {
           if (!reorder || reorderDragRef.current?.kind !== reorder.kind) return;
@@ -398,11 +428,15 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
           e.stopPropagation();
           const fromId = reorderDragRef.current.id;
           const rect = e.currentTarget.getBoundingClientRect();
-          const position = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+          const rawSlot =
+            e.clientY < rect.top + rect.height / 2 ? reorder.index : reorder.index + 1;
+          const siblingIds = reorder.siblings.map((s) => s.id);
+          const effectiveSlot = normalizeReorderSlot(siblingIds, fromId, rawSlot);
           reorderDragRef.current = null;
           setDropIndicator(null);
-          if (fromId !== c.id) {
-            onReorderCustomModules(fromId, c.id, position);
+          if (effectiveSlot !== null) {
+            const target = reorderSlotToTarget(siblingIds, effectiveSlot);
+            if (target) onReorderCustomModules(fromId, target.targetId, target.position);
           }
         }}
         onTouchStart={(e) => {
@@ -679,21 +713,28 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
               <span>カスタムHDLモジュール ({totalHdlModuleCount})</span>
             </button>
             {!collapsed['hdl_modules'] && (
-              <div className="palette-hdl-bundles">
+              <div
+                className="palette-hdl-bundles"
+                {...makeReorderContainerHandlers(
+                  'hdl-project',
+                  hdlProjectBundles.map((b) => b.bundle.id),
+                  onReorderHdlProjects,
+                )}
+              >
                 {hdlProjectBundles.map(({ bundle, modules, tree }, bIdx) => {
                   const catKey = `hdlproj:${bundle.id}`;
                   const mode = q ? 'list' : (projViewMode[bundle.id] ?? 'tree');
                   const canReorderProj = !q && hdlProjectBundles.length > 1;
+                  const projIds = hdlProjectBundles.map((b) => b.bundle.id);
                   const isProjDropBefore =
                     canReorderProj &&
                     dropIndicator?.kind === 'hdl-project' &&
-                    dropIndicator.id === bundle.id &&
-                    dropIndicator.position === 'before';
+                    dropIndicator.slotIndex === bIdx;
                   const isProjDropAfter =
                     canReorderProj &&
                     dropIndicator?.kind === 'hdl-project' &&
-                    dropIndicator.id === bundle.id &&
-                    dropIndicator.position === 'after';
+                    bIdx === hdlProjectBundles.length - 1 &&
+                    dropIndicator.slotIndex === hdlProjectBundles.length;
                   return (
                     <div
                       key={bundle.id}
@@ -704,24 +745,25 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
                         if (!canReorderProj || reorderDragRef.current?.kind !== 'hdl-project') {
                           return;
                         }
-                        if (reorderDragRef.current.id === bundle.id) return;
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = 'move';
                         const rect = e.currentTarget.getBoundingClientRect();
-                        const position =
-                          e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-                        setDropIndicator((prev) =>
-                          prev?.kind === 'hdl-project' &&
-                          prev.id === bundle.id &&
-                          prev.position === position
-                            ? prev
-                            : { kind: 'hdl-project', id: bundle.id, position },
+                        const rawSlot = e.clientY < rect.top + rect.height / 2 ? bIdx : bIdx + 1;
+                        const effectiveSlot = normalizeReorderSlot(
+                          projIds,
+                          reorderDragRef.current.id,
+                          rawSlot,
                         );
-                      }}
-                      onDragLeave={(e) => {
-                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                          setDropIndicator((prev) => (prev?.id === bundle.id ? null : prev));
+                        if (effectiveSlot === null) {
+                          setDropIndicator((prev) => (prev?.kind === 'hdl-project' ? null : prev));
+                          return;
                         }
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.dataTransfer.dropEffect = 'move';
+                        setDropIndicator((prev) =>
+                          prev?.kind === 'hdl-project' && prev.slotIndex === effectiveSlot
+                            ? prev
+                            : { kind: 'hdl-project', slotIndex: effectiveSlot },
+                        );
                       }}
                       onDrop={(e) => {
                         if (!canReorderProj || reorderDragRef.current?.kind !== 'hdl-project') {
@@ -731,12 +773,14 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
                         e.stopPropagation();
                         const fromId = reorderDragRef.current.id;
                         const rect = e.currentTarget.getBoundingClientRect();
-                        const position =
-                          e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                        const rawSlot = e.clientY < rect.top + rect.height / 2 ? bIdx : bIdx + 1;
+                        const effectiveSlot = normalizeReorderSlot(projIds, fromId, rawSlot);
                         reorderDragRef.current = null;
                         setDropIndicator(null);
-                        if (fromId !== bundle.id) {
-                          onReorderHdlProjects(fromId, bundle.id, position);
+                        if (effectiveSlot !== null) {
+                          const target = reorderSlotToTarget(projIds, effectiveSlot);
+                          if (target)
+                            onReorderHdlProjects(fromId, target.targetId, target.position);
                         }
                       }}
                     >
@@ -875,7 +919,14 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
                   );
                 })}
                 {standaloneHdlModules.length > 0 && (
-                  <div className="palette-items">
+                  <div
+                    className="palette-items"
+                    {...makeReorderContainerHandlers(
+                      'standalone-hdl',
+                      standaloneHdlModules.map((c) => c.id),
+                      onReorderCustomModules,
+                    )}
+                  >
                     {standaloneHdlModules.map((c, idx) =>
                       renderModuleRow(c, {
                         reorder: {
@@ -901,7 +952,14 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
               <span>カスタムモジュール ({standaloneSchematicModules.length})</span>
             </button>
             {!collapsed['modules'] && (
-              <div className="palette-items">
+              <div
+                className="palette-items"
+                {...makeReorderContainerHandlers(
+                  'schematic',
+                  standaloneSchematicModules.map((c) => c.id),
+                  onReorderCustomModules,
+                )}
+              >
                 {standaloneSchematicModules.map((c, idx) =>
                   renderModuleRow(c, {
                     reorder: {
