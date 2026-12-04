@@ -6,6 +6,14 @@
 
 ---
 
+## 2026-12-04 — v0.26-r2.1 `LogicFlow-Suite.code-workspace` 運用向けにワークスペース連携ルールを `AGENTS.md` へ統合
+
+### 実施内容
+
+- **マルチリポジトリワークスペース連携ルールの統合** (`AGENTS.md`):
+  - `LogicFlow-Suite.code-workspace` 移行に伴い、親ディレクトリ `LogicFlow-Suite/AGENTS.md`（`.code-workspace` からは自動読み込みされない位置）の内容を、開発の中心かつ先頭ワークスペースフォルダである `LogicFlow/AGENTS.md` の新セクション「6. LogicFlow-Suite ワークスペース連携（マルチリポジトリ運用）」へ再記述・統合しました。
+  - ワークスペース構成（`LogicFlow/`・`../LogicFlow-Analog/`）、UX 同期方針、配線の意図的な仕様差（角丸 vs 角ばった 90°）、各サブディレクトリ単位での VCS 操作、および両リポジトリの人間専用ファイル保護を明記しました。
+
 ## 2026-12-03 — v0.26-r2.0 パレット並び替えドラッグ時の挿入線プレビューを境界ごとに 1 本へ統一
 
 ### 実施内容
